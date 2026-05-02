@@ -184,8 +184,28 @@ class FrameCanvas(QWidget):
             rgb.strides[0],
             QImage.Format.Format_RGB888,
         ).copy()
-        margin = 12
-        painter.drawImage(self.width() - LOUPE_SIZE_PX - margin, margin, qimg)
+
+        # Position the loupe just above the cursor, centered horizontally on it.
+        # Flip below the cursor when there isn't room above; clamp to keep it
+        # on-screen near the edges.
+        ww, wh = self.width(), self.height()
+        iw, ih = self._image_w, self._image_h
+        scale = min(ww / iw, wh / ih)
+        draw_w = iw * scale
+        draw_h = ih * scale
+        view_offset_x = (ww - draw_w) / 2
+        view_offset_y = (wh - draw_h) / 2
+        cursor_wx = cx * scale + view_offset_x
+        cursor_wy = cy * scale + view_offset_y
+
+        margin = 16
+        loupe_x = round(cursor_wx - LOUPE_SIZE_PX / 2)
+        loupe_y = round(cursor_wy - LOUPE_SIZE_PX - margin)
+        if loupe_y < 0:
+            loupe_y = round(cursor_wy + margin)
+        loupe_x = max(0, min(loupe_x, ww - LOUPE_SIZE_PX))
+        loupe_y = max(0, min(loupe_y, wh - LOUPE_SIZE_PX))
+        painter.drawImage(loupe_x, loupe_y, qimg)
 
 
 class AnnotatorWindow(QMainWindow):

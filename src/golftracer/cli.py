@@ -50,6 +50,15 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument(
         "--resume", action="store_true", help="open the UI with previously-saved clicks loaded"
     )
+    p_trace.add_argument(
+        "--smoothing",
+        default="auto",
+        help=(
+            "spline smoothing factor (scipy UnivariateSpline `s`). 'auto' uses "
+            "scipy's default (s = n_clicks). Higher = smoother / less wobble. "
+            "Try N*4 to N*25 if the trace passes too closely through noisy clicks."
+        ),
+    )
 
     p_render = sub.add_parser("render", help="re-render overlay from a saved cache")
     p_render.add_argument("cache", type=Path, help="path to .gt.npz cache file")
@@ -68,6 +77,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_render.add_argument("--color", default="#FF3030")
     p_render.add_argument("--thickness", type=int, default=4)
+    p_render.add_argument(
+        "--smoothing",
+        default=None,
+        help="override the smoothing factor stored in the cache",
+    )
 
     args = parser.parse_args(argv)
     if args.cmd == "trace":
@@ -155,17 +169,17 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         print("annotation aborted; not rendering output (clicks remain in cache)", file=sys.stderr)
         return 0
 
-    if cache.clicks.shape[0] < 3:
+    if cache.clicks.shape[0] < 4:
         print(
-            f"error: need at least 3 clicks to fit the trajectory (got {cache.clicks.shape[0]})",
+            f"error: need at least 4 clicks for the spline fit (got {cache.clicks.shape[0]})",
             file=sys.stderr,
         )
         return 1
 
+    smoothing = _parse_smoothing(args.smoothing)
     stab = stabilize_clicks(cache.clicks, cache.homographies)
-    fit = fit_trajectory(stab)
-    cache.fit_x = fit.fit_x
-    cache.fit_y = fit.fit_y
+    fit = fit_trajectory(stab, smoothing=smoothing)
+    cache.meta["smoothing"] = fit.smoothing
     if not args.no_cache:
         cache.save(cache_path)
 
@@ -192,17 +206,18 @@ def _cmd_trace(args: argparse.Namespace) -> int:
 
 def _cmd_render(args: argparse.Namespace) -> int:
     cache = Cache.load(args.cache)
-    if cache.fit_x is None or cache.fit_y is None:
+    if cache.clicks.shape[0] < 4:
         print(
-            "error: cache has no fitted trajectory; run `golftracer trace` first", file=sys.stderr
+            "error: cache has fewer than 4 clicks; cannot fit a spline", file=sys.stderr
         )
         return 1
-    fit = TrajectoryFit(
-        fit_x=cache.fit_x,
-        fit_y=cache.fit_y,
-        t_first=int(cache.clicks[:, 0].min()) if cache.clicks.size else cache.impact_frame,
-        t_last=int(cache.clicks[:, 0].max()) if cache.clicks.size else cache.impact_frame,
+    smoothing = (
+        _parse_smoothing(args.smoothing)
+        if args.smoothing is not None
+        else cache.meta.get("smoothing")
     )
+    stab = stabilize_clicks(cache.clicks, cache.homographies)
+    fit = fit_trajectory(stab, smoothing=smoothing)
     input_path = args.input or Path(cache.meta.get("input_path", ""))
     if not input_path or not input_path.exists():
         print(
@@ -256,8 +271,7 @@ def _write_data(path: Path, cache: Cache, fit: TrajectoryFit, fps: float) -> Non
             json.dumps(
                 {
                     "impact_frame": cache.impact_frame,
-                    "fit_x": cache.fit_x.tolist() if cache.fit_x is not None else None,
-                    "fit_y": cache.fit_y.tolist() if cache.fit_y is not None else None,
+                    "smoothing": fit.smoothing,
                     "trajectory": rows,
                 },
                 indent=2,
@@ -268,3 +282,12 @@ def _write_data(path: Path, cache: Cache, fit: TrajectoryFit, fps: float) -> Non
             f.write("frame,time_s,x_stab,y_stab\n")
             for r in rows:
                 f.write(f"{r['frame']},{r['time_s']:.6f},{r['x_stab']:.3f},{r['y_stab']:.3f}\n")
+
+
+def _parse_smoothing(value: str | None) -> float | None:
+    if value is None or value == "auto":
+        return None
+    try:
+        return float(value)
+    except ValueError as e:
+        raise SystemExit(f"--smoothing must be 'auto' or a number, got {value!r}") from e

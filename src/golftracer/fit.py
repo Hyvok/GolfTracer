@@ -1,26 +1,24 @@
-"""Parametric polynomial fit of the ball trajectory.
+"""Smoothing-spline fit of the ball trajectory.
 
 Clicks are transformed into the stabilized impact-frame coordinate system
-(using the cumulative homography for each click's frame). Then ``x(t)`` is
-fit as a line and ``y(t)`` as a **cubic**, both constrained to pass exactly
-through the first and last clicked frames. Interior clicks fit only the
-remaining free parameters (one for x: ignored — line is fully determined;
-two for y: cubic curvature) via least squares.
+(via the cumulative homography for each click's frame). Then ``x(t)`` and
+``y(t)`` are each fit with a cubic ``UnivariateSpline``.
 
-Why cubic for y: a quadratic ``y(t)`` is the natural physics model (gravity
-gives a parabolic vertical trajectory), but the camera projects the 3D path
-through a perspective transform — as the ball recedes from the camera in a
-down-the-line view, its apparent vertical motion *decelerates faster* than a
-pure parabola, especially near apex. A least-squares quadratic fit averages
-this out and the trace head sits a few pixels behind the actual ball during
-apex frames; with the camera tilting up to follow the ball that reads as
-the trace "lagging the camera." Cubic adds enough flexibility to track the
-super-quadratic curvature without the wobble of a pass-through spline.
+Why a smoothing spline (vs. a global polynomial):
+- A global quadratic averages out the apex-region super-curvature that
+  perspective foreshortening produces — visible as a slight trace-vs-ball
+  lag in down-the-line shots.
+- A global cubic has too much freedom on noise-dominated clicks and produces
+  bizarre shapes (the trace overshoots into the sky).
+- A spline is locally adaptive: a noisy click at frame 30 doesn't distort
+  the curve at frame 80. The smoothing factor ``s`` trades off how closely
+  the spline follows the clicks vs. how smooth it is — low ``s`` interpolates
+  through every click (wobbly), high ``s`` collapses toward a low-order fit.
 
-Why constrain the boundaries: an unconstrained polynomial fit to noisy
-clicks overshoots at the ends — the rendered trace starts above the tee
-and extends past the last clicked ball. Anchoring at the first and last
-clicks removes that boundary error.
+Endpoint anchoring uses very high weights on the first and last clicks
+(``BOUNDARY_WEIGHT``); scipy's smoothing constraint is ``sum((w_i * r_i)^2)
+<= s``, so weights of ``1e6`` force the spline through the boundary clicks
+to sub-pixel precision regardless of ``s``.
 """
 
 from __future__ import annotations
@@ -29,18 +27,23 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from scipy.interpolate import UnivariateSpline
+
+BOUNDARY_WEIGHT = 1.0e6
+MIN_CLICKS_FOR_FIT = 4
 
 
 @dataclass
 class TrajectoryFit:
-    fit_x: np.ndarray
-    fit_y: np.ndarray
+    spline_x: UnivariateSpline
+    spline_y: UnivariateSpline
     t_first: int
     t_last: int
+    smoothing: float
 
     def evaluate(self, t: float | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        x = np.polyval(self.fit_x, t)
-        y = np.polyval(self.fit_y, t)
+        x = self.spline_x(t)
+        y = self.spline_y(t)
         return np.atleast_1d(x), np.atleast_1d(y)
 
 
@@ -64,70 +67,44 @@ def stabilize_clicks(clicks: np.ndarray, homographies: np.ndarray) -> np.ndarray
     return out
 
 
-def fit_trajectory(stab_clicks: np.ndarray) -> TrajectoryFit:
-    """Fit a boundary-constrained linear x(t) and cubic y(t).
+def fit_trajectory(
+    stab_clicks: np.ndarray,
+    smoothing: float | None = None,
+) -> TrajectoryFit:
+    """Fit cubic smoothing splines x(t), y(t) anchored at the first and last clicks.
 
-    The polynomial is forced to pass through the first and last stabilized
-    clicks; interior clicks fit the cubic curvature of y(t) via least squares.
-    Falls back to quadratic-only y(t) when there are exactly 3 clicks (only
-    one interior point — not enough to fit two coefficients).
+    ``smoothing``: scipy ``UnivariateSpline`` ``s`` parameter — the upper bound
+    on the weighted sum of squared residuals. ``None`` uses scipy's default
+    (``s = n_clicks``) which assumes ~1-unit click noise.
     """
-    if stab_clicks.shape[0] < 3:
+    if stab_clicks.shape[0] < MIN_CLICKS_FOR_FIT:
         raise ValueError(
-            f"need at least 3 clicks to fit y(t); got {stab_clicks.shape[0]}"
+            f"need at least {MIN_CLICKS_FOR_FIT} clicks for the spline; "
+            f"got {stab_clicks.shape[0]}"
         )
     sorted_clicks = stab_clicks[stab_clicks[:, 0].argsort()]
     t = sorted_clicks[:, 0].astype(np.float64)
     x = sorted_clicks[:, 1].astype(np.float64)
     y = sorted_clicks[:, 2].astype(np.float64)
 
-    t0, t1 = float(t[0]), float(t[-1])
-    if t1 == t0:
+    if t[0] == t[-1]:
         raise ValueError("clicks span zero frames; cannot fit")
 
-    # x(t): line through (t0, x[0]) and (t1, x[-1]). Interior ignored.
-    slope_x = (x[-1] - x[0]) / (t1 - t0)
-    intercept_x = x[0] - slope_x * t0
-    fit_x = np.array([slope_x, intercept_x], dtype=np.float64)
+    n = t.shape[0]
+    weights = np.ones(n, dtype=np.float64)
+    weights[0] = BOUNDARY_WEIGHT
+    weights[-1] = BOUNDARY_WEIGHT
 
-    # y(t) = y_linear(t) + a * phi_2(t) + b * phi_3(t)
-    # phi_2(t) = (t - t0)(t - t1)              quadratic, zero at endpoints
-    # phi_3(t) = (t - t0)(t - t1)(t - tm)      cubic,     zero at endpoints
-    # Both vanish at t0 and t1 so y(t0)=y[0] and y(t1)=y[-1] regardless of a, b.
-    # Solve for a, b by least squares on (t, y - y_linear).
-    slope_y = (y[-1] - y[0]) / (t1 - t0)
-    intercept_y = y[0] - slope_y * t0
-    y_linear = slope_y * t + intercept_y
-    tm = (t0 + t1) / 2
-    phi_2 = (t - t0) * (t - t1)
-    phi_3 = phi_2 * (t - tm)
-    residual = y - y_linear
+    s = float(n) if smoothing is None else float(smoothing)
+    k = min(3, n - 1)
 
-    if stab_clicks.shape[0] >= 4:
-        coefs, *_ = np.linalg.lstsq(np.stack([phi_2, phi_3], axis=1), residual, rcond=None)
-        a, b = float(coefs[0]), float(coefs[1])
-    else:
-        denom = float(phi_2 @ phi_2)
-        a = float(phi_2 @ residual) / denom if denom > 0 else 0.0
-        b = 0.0
-
-    # Expand y(t) = b*phi_3(t) + a*phi_2(t) + y_linear(t) into standard
-    # polynomial coefficients (highest degree first).
-    # phi_3(t) = t^3 - (t0+t1+tm)*t^2 + (t0*t1 + tm*(t0+t1))*t - tm*t0*t1
-    # phi_2(t) = t^2 - (t0+t1)*t + t0*t1
-    fit_y = np.array(
-        [
-            b,
-            a - b * (t0 + t1 + tm),
-            -a * (t0 + t1) + b * (t0 * t1 + tm * (t0 + t1)) + slope_y,
-            a * t0 * t1 - b * tm * t0 * t1 + intercept_y,
-        ],
-        dtype=np.float64,
-    )
+    spline_x = UnivariateSpline(t, x, w=weights, s=s, k=k)
+    spline_y = UnivariateSpline(t, y, w=weights, s=s, k=k)
 
     return TrajectoryFit(
-        fit_x=fit_x,
-        fit_y=fit_y,
-        t_first=int(t0),
-        t_last=int(t1),
+        spline_x=spline_x,
+        spline_y=spline_y,
+        t_first=int(t[0]),
+        t_last=int(t[-1]),
+        smoothing=s,
     )

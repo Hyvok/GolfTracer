@@ -92,15 +92,22 @@ def _sdr_path_for(input_path: Path) -> Path:
 
 
 def _filtergraph_for(color_trc: int) -> str:
-    # npl is the nominal peak luminance the source content was authored for.
-    # 1000 nits is right for HLG (Rec.2100 nominal); 1000 is also a sensible
-    # default for PQ shot on phones, even though PQ can encode up to 10000.
-    npl = 1000
+    # npl is the nominal peak luminance the tonemap targets. iPhone HLG
+    # nominally peaks at 1000 nits but everyday scene content sits at
+    # 100-300 nits; npl=500 is a compromise between mapping diffuse white
+    # to a reasonable SDR brightness without crushing real highlights.
+    #
+    # hable: filmic tonemap with a curve that compresses both shadows and
+    # highlights, naturally desaturating midtones — counters the over-bright,
+    # over-saturated look of mobius (which is linear in midtones) on iPhone
+    # HLG content. Default desat=2 also rolls highlights toward white
+    # smoothly, suppressing the BT.2020->BT.709 over-gamut "punchy" look.
+    npl = 500
     return (
         f"zscale=t=linear:npl={npl},"
         "format=gbrpf32le,"
         "zscale=p=bt709,"
-        "tonemap=tonemap=hable:desat=0,"
+        "tonemap=tonemap=hable,"
         "zscale=t=bt709:m=bt709:r=tv,"
         "format=yuv420p"
     )

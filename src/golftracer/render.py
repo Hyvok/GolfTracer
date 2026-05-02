@@ -80,20 +80,15 @@ def render_overlay(
         canvas = raw.copy()
         if i >= t_first:
             t_max = min(i, t_last)
-            pts_pixel = _trajectory_pixels_for_frame(
+            pts_pixel, ts_eval = _trajectory_pixels_for_frame(
                 fit=fit,
                 cum_H=homographies[i],
                 t_first=t_first,
                 t_max=t_max,
             )
             if pts_pixel.shape[0] >= 2:
-                cv2.polylines(
-                    canvas,
-                    [pts_pixel.astype(np.int32)],
-                    isClosed=False,
-                    color=style.color_bgr,
-                    thickness=style.thickness,
-                    lineType=cv2.LINE_AA,
+                _draw_gradient_polyline(
+                    canvas, pts_pixel, ts_eval, t_first, t_last, style
                 )
             cv2.circle(
                 canvas,
@@ -128,13 +123,20 @@ def render_overlay(
 
 SUB_FRAMES_PER_FRAME = 4
 
+# Trace style at the *end* of the trajectory (progress=1). Start (progress=0)
+# uses the user-chosen color and thickness verbatim. Gradient is anchored to
+# t_last so each segment looks the same in every rendered frame as the trace
+# grows — only the latest visible segment moves through the gradient.
+END_WHITE_MIX = 0.55
+END_THICKNESS_FRACTION = 0.5
+
 
 def _trajectory_pixels_for_frame(
     fit: TrajectoryFit,
     cum_H: np.ndarray,
     t_first: int,
     t_max: int,
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray]:
     span = max(0, t_max - t_first)
     n_pts = span * SUB_FRAMES_PER_FRAME + 1
     ts = np.linspace(t_first, t_max, num=n_pts, dtype=np.float64)
@@ -142,7 +144,43 @@ def _trajectory_pixels_for_frame(
     pts_stab = np.stack([xs, ys], axis=-1).astype(np.float32).reshape(-1, 1, 2)
     inv_H = np.linalg.inv(cum_H).astype(np.float64)
     pts_pixel = cv2.perspectiveTransform(pts_stab, inv_H).reshape(-1, 2)
-    return pts_pixel
+    return pts_pixel, ts
+
+
+def _draw_gradient_polyline(
+    canvas: np.ndarray,
+    pts_pixel: np.ndarray,
+    ts: np.ndarray,
+    t_first: int,
+    t_last: int,
+    style: RenderStyle,
+) -> None:
+    span_t = max(1.0, float(t_last - t_first))
+    end_color = _mix_with_white(style.color_bgr, END_WHITE_MIX)
+    end_thickness = max(1, round(style.thickness * END_THICKNESS_FRACTION))
+    for j in range(pts_pixel.shape[0] - 1):
+        progress = float((ts[j + 1] - t_first) / span_t)
+        progress = min(max(progress, 0.0), 1.0)
+        color = _lerp_bgr(style.color_bgr, end_color, progress)
+        thickness = max(
+            1,
+            round(style.thickness * (1.0 - progress) + end_thickness * progress),
+        )
+        p0 = (round(float(pts_pixel[j, 0])), round(float(pts_pixel[j, 1])))
+        p1 = (round(float(pts_pixel[j + 1, 0])), round(float(pts_pixel[j + 1, 1])))
+        cv2.line(canvas, p0, p1, color, thickness, cv2.LINE_AA)
+
+
+def _mix_with_white(bgr: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    return tuple(round(c * (1.0 - t) + 255.0 * t) for c in bgr)
+
+
+def _lerp_bgr(
+    c0: tuple[int, int, int],
+    c1: tuple[int, int, int],
+    t: float,
+) -> tuple[int, int, int]:
+    return tuple(round(c0[i] * (1.0 - t) + c1[i] * t) for i in range(3))
 
 
 def _maybe_open_audio_passthrough(

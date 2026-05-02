@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+.ruff_cache/
+.pytest_cache/
+
+*.gt.npz
+*.traced.mp4
+
+.vscode/
+.idea/
+*.swp
+.DS_Store

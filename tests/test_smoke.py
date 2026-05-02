@@ -1,0 +1,40 @@
+"""Minimal smoke tests: import each module + verify CLI parses --help."""
+
+import subprocess
+import sys
+
+
+def test_imports() -> None:
+    import golftracer
+    import golftracer.audio
+    import golftracer.cache
+    import golftracer.cli
+    import golftracer.fit
+    import golftracer.render  # noqa: F401
+
+
+def test_cli_help() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "golftracer", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "trace" in result.stdout
+    assert "render" in result.stdout
+
+
+def test_fit_basic() -> None:
+    import numpy as np
+
+    from golftracer.fit import fit_trajectory
+
+    t = np.arange(10, dtype=np.float64)
+    x = 5.0 + 2.0 * t
+    y = 3.0 + 1.0 * t - 0.5 * t**2
+    stab = np.stack([t, x, y], axis=1)
+    fit = fit_trajectory(stab)
+    xs, ys = fit.evaluate(np.array([0.0, 5.0, 9.0]))
+    np.testing.assert_allclose(xs, [5.0, 15.0, 23.0], atol=1e-6)
+    np.testing.assert_allclose(ys, [3.0, -4.5, -28.5], atol=1e-6)

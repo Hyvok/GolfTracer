@@ -10,6 +10,7 @@ def test_imports() -> None:
     import golftracer.cache
     import golftracer.cli
     import golftracer.fit
+    import golftracer.preprocess
     import golftracer.render  # noqa: F401
 
 

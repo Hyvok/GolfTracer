@@ -18,6 +18,7 @@ from golftracer.audio import detect_impact_frame
 from golftracer.cache import Cache, default_cache_path, make_meta
 from golftracer.fit import TrajectoryFit, fit_trajectory, stabilize_clicks
 from golftracer.geometry import precompute_homographies, read_video_frames
+from golftracer.preprocess import maybe_preprocess_hdr
 from golftracer.render import RenderStyle, hex_to_bgr, render_overlay
 
 
@@ -98,8 +99,9 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         return 2
 
     cache_path = args.cache_path or default_cache_path(args.input)
-    print(f"reading frames from {args.input} ...", file=sys.stderr)
-    frames, info = read_video_frames(args.input)
+    processing_path = maybe_preprocess_hdr(args.input)
+    print(f"reading frames from {processing_path} ...", file=sys.stderr)
+    frames, info = read_video_frames(processing_path)
     print(
         f"  {info.n_frames} frames at {info.fps:.2f} fps, {info.width}x{info.height}",
         file=sys.stderr,
@@ -125,7 +127,7 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         impact_frame = cache.impact_frame
         print(f"using cached impact frame: {impact_frame}", file=sys.stderr)
     else:
-        suggested = detect_impact_frame(args.input, info.fps, info.n_frames)
+        suggested = detect_impact_frame(processing_path, info.fps, info.n_frames)
         if suggested is None:
             print(
                 "audio-based impact detection found no clear peak; opening at frame 0",
@@ -193,7 +195,7 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         style=style,
         fps=info.fps,
         output_path=output_path,
-        source_video_path=args.input,
+        source_video_path=processing_path,
     )
     print(f"wrote overlay video to {output_path}", file=sys.stderr)
 
@@ -225,7 +227,8 @@ def _cmd_render(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    frames, info = read_video_frames(input_path)
+    processing_path = maybe_preprocess_hdr(input_path)
+    frames, info = read_video_frames(processing_path)
     output_path = args.output or input_path.with_suffix(".traced" + input_path.suffix)
     style = RenderStyle(color_bgr=hex_to_bgr(args.color), thickness=args.thickness)
     render_overlay(
@@ -236,7 +239,7 @@ def _cmd_render(args: argparse.Namespace) -> int:
         style=style,
         fps=info.fps,
         output_path=output_path,
-        source_video_path=input_path,
+        source_video_path=processing_path,
     )
     print(f"wrote overlay video to {output_path}", file=sys.stderr)
 

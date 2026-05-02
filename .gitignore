@@ -10,6 +10,7 @@ dist/
 
 *.gt.npz
 *.traced.mp4
+*.sdr.mp4
 
 .vscode/
 .idea/

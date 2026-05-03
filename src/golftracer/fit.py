@@ -41,7 +41,7 @@ MIN_CLICKS_FOR_FIT = 4
 
 # Robust reweighting: number of IRLS passes after the initial fit, and the
 # Tukey biweight cutoff in units of median residual. c=6 means clicks with
-# residual > 6× the median get weight 0 (excluded); 1× to 6× get a smooth
+# residual > 6x the median get weight 0 (excluded); 1x to 6x get a smooth
 # falloff; below the median, full weight.
 ROBUST_ITERATIONS = 2
 ROBUST_CUTOFF = 6.0
@@ -101,8 +101,7 @@ def fit_trajectory(
     """
     if stab_clicks.shape[0] < MIN_CLICKS_FOR_FIT:
         raise ValueError(
-            f"need at least {MIN_CLICKS_FOR_FIT} clicks for the spline; "
-            f"got {stab_clicks.shape[0]}"
+            f"need at least {MIN_CLICKS_FOR_FIT} clicks for the spline; got {stab_clicks.shape[0]}"
         )
     sorted_clicks = stab_clicks[stab_clicks[:, 0].argsort()]
     t = sorted_clicks[:, 0].astype(np.float64)

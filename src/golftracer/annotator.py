@@ -1,20 +1,21 @@
 """PySide6 click-through annotator.
 
 Opens the user at ``impact_frame - 1``, lets them step frames and click the
-ball. Each commit autosaves to the sidecar cache so an accidental quit never
-loses work. A zoom-loupe inset renders a 4x view around the cursor (the apex
-ball is only a few pixels wide). Previously committed clicks are reprojected
-onto the current frame as small dots so the user can spot bad clicks.
+ball (or, in club mode, the clubhead). Each commit autosaves to the sidecar
+cache so an accidental quit never loses work. A zoom-loupe inset renders a
+4x view around the cursor (the apex ball is only a few pixels wide).
+Previously committed clicks are reprojected onto the current frame as small
+dots so the user can spot bad clicks.
 
 Keys::
     LeftArrow / RightArrow   step prev / next frame
-    LeftClick                mark ball + advance
-    RightClick               un-mark current frame
-    u                        undo last click (any frame)
+    LeftClick                mark target on this frame, advance one frame
+    RightClick               undo last click (any frame)
+    u                        undo last click (same as RightClick)
     s                        toggle stabilized preview
+    c                        switch between ball and club marking
+    i                        mark the current frame as the impact frame
     f                        finish annotation, fit, render
-    i                        mark the impact frame
-    c                        change to club marking mode
     q / Esc                  abort (clicks remain saved in the cache)
 """
 
@@ -39,8 +40,8 @@ LOUPE_ZOOM = 4
 DOT_RADIUS = 6
 BALL_MARK_COLOR = (0, 255, 255)  # BGR yellow
 BALL_DOT_COLOR = (255, 0, 255)  # BGR magenta — high contrast vs grass and sky
-CLUB_MARK_COLOR = (0, 200, 0) # BGR green
-CLUB_DOT_COLOR = (255, 100, 100) # BGR light blue
+CLUB_MARK_COLOR = (0, 200, 0)  # BGR green
+CLUB_DOT_COLOR = (255, 100, 100)  # BGR light blue
 HUD_COLOR = (255, 255, 255)
 HUD_SHADOW = (0, 0, 0)
 HUD_FONT_SCALE = 0.7
@@ -293,6 +294,7 @@ class AnnotatorWindow(QMainWindow):
                     thickness=1,
                     lineType=cv2.LINE_AA,
                 )
+
         _draw(self.cache.ball_clicks, BALL_DOT_COLOR)
         _draw(self.cache.club_clicks, CLUB_DOT_COLOR)
 

@@ -1,6 +1,6 @@
 [project]
 name = "golftracer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Trace the flight path of a golf ball on down-the-line video footage."
 readme = "README.md"
 requires-python = ">=3.11"

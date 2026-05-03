@@ -36,7 +36,7 @@ TOGGLE_CHOICES = ("on", "off")
 
 # Per-layer default values. The body's defaults are visible (it's always
 # drawn). Glow and core values only take effect when the corresponding
-# toggle is flipped to "on" - they're set to plausible "flame look"
+# toggle is flipped to "on" — they're set to plausible "flame look"
 # starting points so the result is visible the moment a user opts in.
 _BALL_BODY_DEFAULTS = {
     "start_color": "#FF3030",
@@ -104,6 +104,21 @@ class ConfigArgumentParser(argparse.ArgumentParser):
         if not stripped or stripped.startswith("#"):
             return []
         return shlex.split(stripped)
+
+    def _read_args_from_files(self, arg_strings: list[str]) -> list[str]:
+        new_arg_strings = []
+        for arg_string in arg_strings:
+            if arg_string.startswith(self.fromfile_prefix_chars):
+                filename = arg_string[1:]
+                try:
+                    with open(filename, encoding="utf-8") as f:
+                        for line in f:
+                            new_arg_strings.extend(self.convert_arg_line_to_args(line))
+                except Exception as e:
+                    self.error(str(e))
+            else:
+                new_arg_strings.append(arg_string)
+        return new_arg_strings
 
 
 def _add_layer_flags(

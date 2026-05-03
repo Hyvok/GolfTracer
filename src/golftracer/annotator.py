@@ -34,11 +34,15 @@ from golftracer.cache import Cache
 LOUPE_SIZE_PX = 220
 LOUPE_REGION_PX = 55
 LOUPE_ZOOM = 4
-DOT_RADIUS = 5
+DOT_RADIUS = 6
 CURRENT_MARK_COLOR = (0, 255, 255)  # BGR yellow
-PREV_DOT_COLOR = (0, 200, 0)  # BGR green
+PREV_DOT_COLOR = (255, 0, 255)  # BGR magenta — high contrast vs grass and sky
 HUD_COLOR = (255, 255, 255)
 HUD_SHADOW = (0, 0, 0)
+HUD_FONT_SCALE = 0.9
+HUD_LINE_HEIGHT = 32
+HUD_TEXT_THICKNESS = 2
+HUD_SHADOW_THICKNESS = 4
 
 
 @dataclass
@@ -307,15 +311,29 @@ class AnnotatorWindow(QMainWindow):
             f"impact: {self.impact_frame + 1}",
             f"clicks: {n_clicks}",
             f"mode: {'STABILIZED' if self.stabilized else 'raw'}",
-            "L-click=mark+adv  R-click=unmark  u=undo  s=stab  f=finish  Esc=quit",
+            "L-click=mark+adv  R-click=undo last  s=stab  f=finish  Esc=quit",
         ]
         for i, text in enumerate(lines):
-            y = 28 + i * 22
+            y = HUD_LINE_HEIGHT + i * HUD_LINE_HEIGHT
             cv2.putText(
-                canvas, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, HUD_SHADOW, 3, cv2.LINE_AA
+                canvas,
+                text,
+                (12, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                HUD_FONT_SCALE,
+                HUD_SHADOW,
+                HUD_SHADOW_THICKNESS,
+                cv2.LINE_AA,
             )
             cv2.putText(
-                canvas, text, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, HUD_COLOR, 1, cv2.LINE_AA
+                canvas,
+                text,
+                (12, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                HUD_FONT_SCALE,
+                HUD_COLOR,
+                HUD_TEXT_THICKNESS,
+                cv2.LINE_AA,
             )
 
     def _on_left_click(self, x: int, y: int) -> None:
@@ -333,9 +351,11 @@ class AnnotatorWindow(QMainWindow):
         self._refresh()
 
     def _on_right_click(self, _x: int, _y: int) -> None:
-        if self._remove_click(self.current):
-            self._autosave()
-            self._refresh()
+        # Right-click is "undo last click" — same effect as the `u` key.
+        # The previous behavior (remove the current frame's mark) was
+        # confusing because left-click auto-advances, so the cursor's frame
+        # almost never has a mark to remove.
+        self._undo_last()
 
     def _set_click(self, frame_idx: int, x: float, y: float) -> None:
         existing = self.cache.clicks

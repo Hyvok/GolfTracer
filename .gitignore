@@ -8,6 +8,8 @@ dist/
 .ruff_cache/
 .pytest_cache/
 
+videos/
+
 *.gt.npz
 *.traced.mp4
 *.sdr.mp4

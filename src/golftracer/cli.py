@@ -52,6 +52,11 @@ def main(argv: list[str] | None = None) -> int:
         "--resume", action="store_true", help="open the UI with previously-saved clicks loaded"
     )
     p_trace.add_argument(
+        "--debug-audio",
+        action="store_true",
+        help="print details from the audio impact-detection pass",
+    )
+    p_trace.add_argument(
         "--smoothing",
         default="auto",
         help=(
@@ -127,7 +132,9 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         impact_frame = cache.impact_frame
         print(f"using cached impact frame: {impact_frame}", file=sys.stderr)
     else:
-        suggested = detect_impact_frame(processing_path, info.fps, info.n_frames)
+        suggested = detect_impact_frame(
+            processing_path, info.fps, info.n_frames, debug=args.debug_audio
+        )
         if suggested is None:
             print(
                 "audio-based impact detection found no clear peak; opening at frame 0",

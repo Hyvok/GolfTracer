@@ -28,9 +28,7 @@ class Cache:
 
     impact_frame: int
 
-    club_clicks: np.ndarray = field(
-        default_factory=lambda: np.zeros((0, 3), dtype=np.float64)
-    )
+    club_clicks: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), dtype=np.float64))
     """User-marked clubhead positions, shape (N_clicks, 3): (frame_idx, x_px, y_px)
     in the *raw* pixel coordinates of each frame (not stabilized)."""
 

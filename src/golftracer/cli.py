@@ -131,47 +131,73 @@ def _add_layer_flags(
 ) -> None:
     if include_toggle:
         parser.add_argument(
-            f"--{prefix}", choices=TOGGLE_CHOICES, default="off",
+            f"--{prefix}",
+            choices=TOGGLE_CHOICES,
+            default="off",
         )
     parser.add_argument(f"--{prefix}-start-color", default=defaults["start_color"])
     parser.add_argument(f"--{prefix}-end-color", default=defaults["end_color"])
     parser.add_argument(
-        f"--{prefix}-color-by", choices=COLOR_BY_CHOICES, default=defaults["color_by"],
+        f"--{prefix}-color-by",
+        choices=COLOR_BY_CHOICES,
+        default=defaults["color_by"],
     )
     parser.add_argument(
-        f"--{prefix}-age-fade", choices=AGE_FADE_CHOICES, default=defaults["age_fade"],
+        f"--{prefix}-age-fade",
+        choices=AGE_FADE_CHOICES,
+        default=defaults["age_fade"],
     )
     parser.add_argument(
-        f"--{prefix}-start-width", type=int, default=defaults["start_width"],
+        f"--{prefix}-start-width",
+        type=int,
+        default=defaults["start_width"],
     )
     parser.add_argument(
-        f"--{prefix}-end-width", type=int, default=defaults["end_width"],
+        f"--{prefix}-end-width",
+        type=int,
+        default=defaults["end_width"],
     )
     if include_glow_knobs:
         parser.add_argument(
-            f"--{prefix}-blur", type=int, default=defaults["blur"],
+            f"--{prefix}-blur",
+            type=int,
+            default=defaults["blur"],
         )
         parser.add_argument(
-            f"--{prefix}-opacity", type=float, default=defaults["opacity"],
+            f"--{prefix}-opacity",
+            type=float,
+            default=defaults["opacity"],
         )
 
 
 def _add_visual_flags(parser: argparse.ArgumentParser) -> None:
     _add_layer_flags(parser, "ball-body", _BALL_BODY_DEFAULTS)
     _add_layer_flags(
-        parser, "ball-glow", _BALL_GLOW_DEFAULTS,
-        include_toggle=True, include_glow_knobs=True,
+        parser,
+        "ball-glow",
+        _BALL_GLOW_DEFAULTS,
+        include_toggle=True,
+        include_glow_knobs=True,
     )
     _add_layer_flags(
-        parser, "ball-core", _BALL_CORE_DEFAULTS, include_toggle=True,
+        parser,
+        "ball-core",
+        _BALL_CORE_DEFAULTS,
+        include_toggle=True,
     )
     _add_layer_flags(parser, "club-body", _CLUB_BODY_DEFAULTS)
     _add_layer_flags(
-        parser, "club-glow", _CLUB_GLOW_DEFAULTS,
-        include_toggle=True, include_glow_knobs=True,
+        parser,
+        "club-glow",
+        _CLUB_GLOW_DEFAULTS,
+        include_toggle=True,
+        include_glow_knobs=True,
     )
     _add_layer_flags(
-        parser, "club-core", _CLUB_CORE_DEFAULTS, include_toggle=True,
+        parser,
+        "club-core",
+        _CLUB_CORE_DEFAULTS,
+        include_toggle=True,
     )
 
 
@@ -200,11 +226,7 @@ def _build_trace_style(args: argparse.Namespace, trace: str) -> TraceStyle:
         if getattr(args, f"{trace}_glow") == "on"
         else None
     )
-    core = (
-        _build_layer(args, f"{trace}-core")
-        if getattr(args, f"{trace}_core") == "on"
-        else None
-    )
+    core = _build_layer(args, f"{trace}-core") if getattr(args, f"{trace}_core") == "on" else None
     return TraceStyle(body=body, glow=glow, core=core)
 
 
@@ -213,9 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     argv_list = _preprocess_config(argv_list)
 
     parser = ConfigArgumentParser(prog="golftracer", description=__doc__)
-    sub = parser.add_subparsers(
-        dest="cmd", required=True, parser_class=ConfigArgumentParser
-    )
+    sub = parser.add_subparsers(dest="cmd", required=True, parser_class=ConfigArgumentParser)
 
     p_trace = sub.add_parser(
         "trace",
@@ -356,7 +376,7 @@ def _preprocess_config(argv: list[str]) -> list[str]:
             sys.exit(2)
         if not _config_file_parses(user_config_path):
             sys.exit(2)
-        new_argv = argv[: user_config_idx] + argv[user_config_idx + 2 :]
+        new_argv = argv[:user_config_idx] + argv[user_config_idx + 2 :]
         new_argv.insert(subcmd_idx + 1, f"@{user_config_path}")
         return new_argv
 
@@ -536,7 +556,8 @@ def _cmd_render(args: argparse.Namespace) -> int:
     cache = Cache.load(args.cache)
     if cache.ball_clicks.shape[0] < 4 and cache.club_clicks.shape[0] < 4:
         print(
-            "error: cache has fewer than 4 clicks for either ball or club; cannot fit a spline", file=sys.stderr
+            "error: cache has fewer than 4 clicks for either ball or club; cannot fit a spline",
+            file=sys.stderr,
         )
         return 1
 
@@ -604,7 +625,13 @@ def _cache_geometry_matches(cache_path: Path, info) -> bool:
     )
 
 
-def _write_data(path: Path, cache: Cache, ball_fit: TrajectoryFit | None, club_fit: TrajectoryFit | None, fps: float) -> None:
+def _write_data(
+    path: Path,
+    cache: Cache,
+    ball_fit: TrajectoryFit | None,
+    club_fit: TrajectoryFit | None,
+    fps: float,
+) -> None:
     rows = []
     t_first, t_last = 999999, -1
     if ball_fit is not None:
@@ -671,6 +698,4 @@ def _resolve_smoothing(value: str | None, n_clicks: int) -> float | None:
     try:
         return float(value)
     except ValueError as e:
-        raise SystemExit(
-            f"smoothing must be 'auto', 'auto*N', or a number, got {value!r}"
-        ) from e
+        raise SystemExit(f"smoothing must be 'auto', 'auto*N', or a number, got {value!r}") from e

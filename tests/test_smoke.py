@@ -70,4 +70,3 @@ def test_bundled_default_conf_parses() -> None:
     bundled = _bundled_default_conf()
     assert bundled is not None, "bundled default.conf should be present"
     assert Path(bundled).is_file()
-

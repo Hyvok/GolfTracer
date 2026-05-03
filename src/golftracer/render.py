@@ -32,7 +32,6 @@ from tqdm import tqdm
 
 from golftracer.fit import TrajectoryFit
 
-
 ColorBy = Literal["progress", "speed"]
 AgeFade = Literal["off", "fade-from-start", "fade-from-end"]
 
@@ -113,11 +112,11 @@ def render_overlay(
             source_video_path, out_container
         )
 
-    ball_t_first = (
-        max(impact_frame, ball_fit.t_first) if ball_fit is not None else None
-    )
+    ball_t_first = max(impact_frame, ball_fit.t_first) if ball_fit is not None else None
     ball_max_speed = (
-        _max_trace_speed(ball_fit) if ball_fit is not None and _trace_uses_speed(ball_style) else 1.0
+        _max_trace_speed(ball_fit)
+        if ball_fit is not None and _trace_uses_speed(ball_style)
+        else 1.0
     )
     club_max_speed = (
         _max_trace_speed(club_fit)
@@ -198,7 +197,10 @@ def _draw_trace_for_frame(
 ) -> None:
     t_max = min(i, t_last)
     pts_pixel, ts_eval = _trajectory_pixels_for_frame(
-        fit=fit, cum_H=cum_H, t_first=t_first, t_max=t_max,
+        fit=fit,
+        cum_H=cum_H,
+        t_first=t_first,
+        t_max=t_max,
     )
     if pts_pixel.shape[0] < 1:
         return

@@ -239,12 +239,20 @@ def main(argv: list[str] | None = None) -> int:
         help="print details from the audio impact-detection pass",
     )
     p_trace.add_argument(
-        "--smoothing",
+        "--ball-smoothing",
         default="auto",
         help=(
-            "spline smoothing factor (scipy UnivariateSpline `s`). 'auto' uses "
-            "scipy's default (s = n_clicks). Higher = smoother / less wobble. "
-            "Try N*4 to N*25 if the trace passes too closely through noisy clicks."
+            "spline smoothing factor (scipy UnivariateSpline `s`) for the ball. "
+            "'auto' uses scipy's default (s = n_clicks); higher = smoother."
+        ),
+    )
+    p_trace.add_argument(
+        "--club-smoothing",
+        default="auto*25",
+        help=(
+            "smoothing factor for the club trace. Defaults to 'auto*25' "
+            "(25 * n_clicks), since the dense clicks at the top of the "
+            "backswing need more aggressive smoothing than the ball."
         ),
     )
     _add_visual_flags(p_trace)
@@ -275,9 +283,14 @@ def main(argv: list[str] | None = None) -> int:
         help="path to a config file to use instead of the bundled default",
     )
     p_render.add_argument(
-        "--smoothing",
+        "--ball-smoothing",
         default=None,
-        help="override the smoothing factor stored in the cache",
+        help="override the ball smoothing factor stored in the cache",
+    )
+    p_render.add_argument(
+        "--club-smoothing",
+        default=None,
+        help="override the club smoothing factor stored in the cache",
     )
     _add_visual_flags(p_render)
 
@@ -463,17 +476,18 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         )
         return 1
 
-    smoothing = _parse_smoothing(args.smoothing)
     ball_fit = None
     if cache.ball_clicks.shape[0] >= 4:
+        ball_smoothing = _resolve_smoothing(args.ball_smoothing, cache.ball_clicks.shape[0])
         ball_stab = stabilize_clicks(cache.ball_clicks, cache.homographies)
-        ball_fit = fit_trajectory(ball_stab, smoothing=smoothing)
+        ball_fit = fit_trajectory(ball_stab, smoothing=ball_smoothing)
         cache.meta["smoothing"] = ball_fit.smoothing
 
     club_fit = None
     if cache.club_clicks.shape[0] >= 4:
+        club_smoothing = _resolve_smoothing(args.club_smoothing, cache.club_clicks.shape[0])
         club_stab = stabilize_clicks(cache.club_clicks, cache.homographies)
-        club_fit = fit_trajectory(club_stab, smoothing=smoothing)
+        club_fit = fit_trajectory(club_stab, smoothing=club_smoothing)
         cache.meta["club_smoothing"] = club_fit.smoothing
 
     if not args.no_cache:
@@ -514,8 +528,8 @@ def _cmd_render(args: argparse.Namespace) -> int:
     ball_fit = None
     if cache.ball_clicks.shape[0] >= 4:
         smoothing = (
-            _parse_smoothing(args.smoothing)
-            if args.smoothing is not None
+            _resolve_smoothing(args.ball_smoothing, cache.ball_clicks.shape[0])
+            if args.ball_smoothing is not None
             else cache.meta.get("smoothing")
         )
         ball_stab = stabilize_clicks(cache.ball_clicks, cache.homographies)
@@ -524,8 +538,8 @@ def _cmd_render(args: argparse.Namespace) -> int:
     club_fit = None
     if cache.club_clicks.shape[0] >= 4:
         c_smoothing = (
-            _parse_smoothing(args.smoothing)
-            if args.smoothing is not None
+            _resolve_smoothing(args.club_smoothing, cache.club_clicks.shape[0])
+            if args.club_smoothing is not None
             else cache.meta.get("club_smoothing")
         )
         c_stab = stabilize_clicks(cache.club_clicks, cache.homographies)
@@ -622,10 +636,26 @@ def _write_data(path: Path, cache: Cache, ball_fit: TrajectoryFit | None, club_f
                 f.write(f"{r['frame']},{r['time_s']:.6f},{x},{y},{cx},{cy}\n")
 
 
-def _parse_smoothing(value: str | None) -> float | None:
+def _resolve_smoothing(value: str | None, n_clicks: int) -> float | None:
+    """Translate a user-supplied smoothing string into a numeric ``s`` for
+    scipy's UnivariateSpline. ``None`` and ``'auto'`` defer to scipy's default
+    (``s = n_clicks``). ``'auto*N'`` returns ``N * n_clicks`` — useful as a
+    bundled default for traces that need consistently more smoothing (e.g.,
+    the clubhead, where dense clicks at the top of the backswing make the
+    cubic spline wobble at scipy's default budget).
+    """
     if value is None or value == "auto":
         return None
+    if isinstance(value, str) and value.startswith("auto*"):
+        try:
+            return float(value[5:]) * float(n_clicks)
+        except ValueError as e:
+            raise SystemExit(
+                f"smoothing must be 'auto', 'auto*N', or a number, got {value!r}"
+            ) from e
     try:
         return float(value)
     except ValueError as e:
-        raise SystemExit(f"--smoothing must be 'auto' or a number, got {value!r}") from e
+        raise SystemExit(
+            f"smoothing must be 'auto', 'auto*N', or a number, got {value!r}"
+        ) from e

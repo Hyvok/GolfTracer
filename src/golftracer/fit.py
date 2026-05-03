@@ -19,6 +19,13 @@ Endpoint anchoring uses very high weights on the first and last clicks
 (``BOUNDARY_WEIGHT``); scipy's smoothing constraint is ``sum((w_i * r_i)^2)
 <= s``, so weights of ``1e6`` force the spline through the boundary clicks
 to sub-pixel precision regardless of ``s``.
+
+Robustness: after the initial fit, per-click 2D residuals are used to
+downweight clear outliers (Tukey biweight against median residual) and
+the spline is refit. Two iterations is enough to mostly stabilize.
+This catches the "user marked the club tip 30 px off the hosel on one
+frame" case without needing the smoothing factor cranked up high enough
+to cut through real fast-motion curvature.
 """
 
 from __future__ import annotations
@@ -31,6 +38,16 @@ from scipy.interpolate import UnivariateSpline
 
 BOUNDARY_WEIGHT = 1.0e6
 MIN_CLICKS_FOR_FIT = 4
+
+# Robust reweighting: number of IRLS passes after the initial fit, and the
+# Tukey biweight cutoff in units of median residual. c=6 means clicks with
+# residual > 6× the median get weight 0 (excluded); 1× to 6× get a smooth
+# falloff; below the median, full weight.
+ROBUST_ITERATIONS = 2
+ROBUST_CUTOFF = 6.0
+# Floor on the residual scale (px) so a near-perfect fit can't drive the
+# scale to ~0 and cut every interior click as an "outlier."
+ROBUST_SCALE_FLOOR = 0.5
 
 
 @dataclass
@@ -96,15 +113,35 @@ def fit_trajectory(
         raise ValueError("clicks span zero frames; cannot fit")
 
     n = t.shape[0]
-    weights = np.ones(n, dtype=np.float64)
-    weights[0] = BOUNDARY_WEIGHT
-    weights[-1] = BOUNDARY_WEIGHT
+    base_weights = np.ones(n, dtype=np.float64)
+    base_weights[0] = BOUNDARY_WEIGHT
+    base_weights[-1] = BOUNDARY_WEIGHT
 
     s = float(n) if smoothing is None else float(smoothing)
     k = min(3, n - 1)
 
+    weights = base_weights
     spline_x = UnivariateSpline(t, x, w=weights, s=s, k=k)
     spline_y = UnivariateSpline(t, y, w=weights, s=s, k=k)
+
+    # Iteratively reweight by per-click 2D residual relative to the median.
+    # Boundary clicks are skipped — they're anchored, contribute zero residual,
+    # and would bias the scale estimate toward zero.
+    for _ in range(ROBUST_ITERATIONS):
+        rx = x - spline_x(t)
+        ry = y - spline_y(t)
+        r = np.sqrt(rx * rx + ry * ry)
+        interior_r = r[1:-1] if n >= 3 else r
+        scale = max(float(np.median(interior_r)), ROBUST_SCALE_FLOOR)
+        c = ROBUST_CUTOFF * scale
+        u = np.minimum(r / c, 1.0)
+        robust = (1.0 - u * u) ** 2
+        # Don't override the boundary anchors.
+        robust[0] = 1.0
+        robust[-1] = 1.0
+        weights = base_weights * robust
+        spline_x = UnivariateSpline(t, x, w=weights, s=s, k=k)
+        spline_y = UnivariateSpline(t, y, w=weights, s=s, k=k)
 
     return TrajectoryFit(
         spline_x=spline_x,

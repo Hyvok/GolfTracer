@@ -41,6 +41,26 @@ def test_fit_basic() -> None:
     np.testing.assert_allclose(ys, [3.0, -4.5, -28.5], atol=1e-6)
 
 
+def test_fit_robust_rejects_single_outlier() -> None:
+    """IRLS should pull the spline back to truth when one click is far off."""
+    import numpy as np
+
+    from golftracer.fit import fit_trajectory
+
+    n = 30
+    t = np.arange(n, dtype=np.float64)
+    true_x = 50.0 + 5.0 * t
+    true_y = (t - 15.0) ** 2 / 20.0 + 100.0
+    noisy_x = true_x.copy()
+    noisy_y = true_y.copy()
+    noisy_x[15] += 50.0
+    noisy_y[15] -= 50.0
+    fit = fit_trajectory(np.column_stack([t, noisy_x, noisy_y]), smoothing=float(n))
+    xs, ys = fit.evaluate(15.0)
+    assert abs(float(xs[0]) - true_x[15]) < 5.0
+    assert abs(float(ys[0]) - true_y[15]) < 5.0
+
+
 def test_bundled_default_conf_parses() -> None:
     """The shipped default.conf should be syntactically valid."""
     from pathlib import Path

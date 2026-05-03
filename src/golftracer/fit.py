@@ -46,6 +46,11 @@ class TrajectoryFit:
         y = self.spline_y(t)
         return np.atleast_1d(x), np.atleast_1d(y)
 
+    def velocity(self, t: float | np.ndarray) -> np.ndarray:
+        dx = self.spline_x.derivative()(t)
+        dy = self.spline_y.derivative()(t)
+        return np.sqrt(dx**2 + dy**2)
+
 
 def stabilize_clicks(clicks: np.ndarray, homographies: np.ndarray) -> np.ndarray:
     """Map clicks (N,3 with frame_idx,x,y) to the stabilized impact-frame coord system.

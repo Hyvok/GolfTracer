@@ -2,12 +2,15 @@
 
 For each output frame N:
 1. Evaluate the fitted polynomial in stabilized impact-frame coords for every
-   integer ``t`` in ``[impact_frame, min(N, t_last_click)]`` to get the
-   trajectory points to draw at this frame (the trace grows as N progresses
-   and freezes once we reach the last clicked frame).
+   integer ``t`` in ``[t_first, min(N, t_last)]`` to get the trajectory points
+   to draw at this frame (the trace grows as N progresses and freezes once
+   we reach the last clicked frame).
 2. Project each trajectory point through ``inv(cumulative_homography[N])`` to
    land in frame N's pixel space.
 3. Draw the resulting polyline with antialiasing.
+
+Both ball and club traces (when present) are drawn each frame; the club is
+drawn first so the ball overlay sits on top.
 
 Output is H.264 in MP4 at the input video's FPS and resolution. The original
 audio stream is re-muxed unmodified.
@@ -47,12 +50,14 @@ def hex_to_bgr(hex_str: str) -> tuple[int, int, int]:
 def render_overlay(
     frames: Sequence[np.ndarray],
     homographies: np.ndarray,
-    fit: TrajectoryFit,
+    ball_fit: TrajectoryFit | None,
     impact_frame: int,
-    style: RenderStyle,
+    ball_style: RenderStyle,
     fps: float,
     output_path: str | Path,
     source_video_path: str | Path | None = None,
+    club_fit: TrajectoryFit | None = None,
+    club_style: RenderStyle | None = None,
 ) -> None:
     h, w = frames[0].shape[:2]
     output_path = Path(output_path)
@@ -75,34 +80,33 @@ def render_overlay(
             source_video_path, out_container
         )
 
-    t_last = fit.t_last
-    t_first = max(impact_frame, fit.t_first)
+    ball_t_first = (
+        max(impact_frame, ball_fit.t_first) if ball_fit is not None else None
+    )
 
     for i, raw in enumerate(tqdm(frames, desc="rendering", unit="frame")):
         canvas = raw.copy()
-        if i >= t_first:
-            t_max = min(i, t_last)
-            pts_pixel, ts_eval = _trajectory_pixels_for_frame(
-                fit=fit,
+
+        if club_fit is not None and club_style is not None and i >= club_fit.t_first:
+            _draw_trace_for_frame(
+                canvas=canvas,
+                fit=club_fit,
+                style=club_style,
+                t_first=club_fit.t_first,
+                t_last=club_fit.t_last,
                 cum_H=homographies[i],
-                t_first=t_first,
-                t_max=t_max,
+                i=i,
             )
-            if pts_pixel.shape[0] >= 2:
-                _draw_gradient_polyline(
-                    canvas, pts_pixel, ts_eval, t_first, t_last, style
-                )
-            cv2.circle(
-                canvas,
-                (
-                    round(float(pts_pixel[0, 0]) * LINE_SHIFT_SCALE),
-                    round(float(pts_pixel[0, 1]) * LINE_SHIFT_SCALE),
-                ),
-                max(1, style.start_width // 2) * LINE_SHIFT_SCALE,
-                style.start_color_bgr,
-                thickness=-1,
-                lineType=cv2.LINE_AA,
-                shift=LINE_SHIFT,
+
+        if ball_fit is not None and ball_t_first is not None and i >= ball_t_first:
+            _draw_trace_for_frame(
+                canvas=canvas,
+                fit=ball_fit,
+                style=ball_style,
+                t_first=ball_t_first,
+                t_last=ball_fit.t_last,
+                cum_H=homographies[i],
+                i=i,
             )
 
         av_frame = av.VideoFrame.from_ndarray(canvas, format="bgr24")
@@ -139,6 +143,35 @@ SUB_FRAMES_PER_FRAME = 16
 # smooths joints between adjacent segments.
 LINE_SHIFT = 4
 LINE_SHIFT_SCALE = 1 << LINE_SHIFT
+
+
+def _draw_trace_for_frame(
+    canvas: np.ndarray,
+    fit: TrajectoryFit,
+    style: RenderStyle,
+    t_first: int,
+    t_last: int,
+    cum_H: np.ndarray,
+    i: int,
+) -> None:
+    t_max = min(i, t_last)
+    pts_pixel, ts_eval = _trajectory_pixels_for_frame(
+        fit=fit, cum_H=cum_H, t_first=t_first, t_max=t_max,
+    )
+    if pts_pixel.shape[0] >= 2:
+        _draw_gradient_polyline(canvas, pts_pixel, ts_eval, t_first, t_last, style)
+    cv2.circle(
+        canvas,
+        (
+            round(float(pts_pixel[0, 0]) * LINE_SHIFT_SCALE),
+            round(float(pts_pixel[0, 1]) * LINE_SHIFT_SCALE),
+        ),
+        max(1, style.start_width // 2) * LINE_SHIFT_SCALE,
+        style.start_color_bgr,
+        thickness=-1,
+        lineType=cv2.LINE_AA,
+        shift=LINE_SHIFT,
+    )
 
 
 def _trajectory_pixels_for_frame(

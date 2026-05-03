@@ -298,7 +298,7 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         )
         cache = Cache(
             homographies=homographies,
-            clicks=np.zeros((0, 3), dtype=np.float64),
+            ball_clicks=np.zeros((0, 3), dtype=np.float64),
             impact_frame=impact_frame,
             meta=make_meta(
                 args.input, info.fps, info.width, info.height, args.max_side, info.n_frames
@@ -325,33 +325,45 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         print("annotation aborted; not rendering output (clicks remain in cache)", file=sys.stderr)
         return 0
 
-    if cache.clicks.shape[0] < 4:
+    if cache.ball_clicks.shape[0] < 4 and cache.club_clicks.shape[0] < 4:
         print(
-            f"error: need at least 4 clicks for the spline fit (got {cache.clicks.shape[0]})",
+            "error: need at least 4 clicks for either ball or club fit",
             file=sys.stderr,
         )
         return 1
 
     smoothing = _parse_smoothing(args.smoothing)
-    stab = stabilize_clicks(cache.clicks, cache.homographies)
-    fit = fit_trajectory(stab, smoothing=smoothing)
-    cache.meta["smoothing"] = fit.smoothing
+    ball_fit = None
+    if cache.ball_clicks.shape[0] >= 4:
+        ball_stab = stabilize_clicks(cache.ball_clicks, cache.homographies)
+        ball_fit = fit_trajectory(ball_stab, smoothing=smoothing)
+        cache.meta["smoothing"] = ball_fit.smoothing
+
+    club_fit = None
+    if cache.club_clicks.shape[0] >= 4:
+        club_stab = stabilize_clicks(cache.club_clicks, cache.homographies)
+        club_fit = fit_trajectory(club_stab, smoothing=smoothing)
+        cache.meta["club_smoothing"] = club_fit.smoothing
+
     if not args.no_cache:
         cache.save(cache_path)
 
     output_path = args.output or args.input.with_suffix(".traced" + args.input.suffix)
-    style = RenderStyle(
+    ball_style = RenderStyle(
         start_color_bgr=hex_to_bgr(args.start_color),
         end_color_bgr=hex_to_bgr(args.end_color),
         start_width=args.start_width,
         end_width=args.end_width,
     )
+    club_style = _default_club_style(ball_style)
     render_overlay(
         frames=frames,
         homographies=cache.homographies,
-        fit=fit,
+        ball_fit=ball_fit,
+        club_fit=club_fit,
         impact_frame=cache.impact_frame,
-        style=style,
+        ball_style=ball_style,
+        club_style=club_style,
         fps=info.fps,
         output_path=output_path,
         source_video_path=processing_path,
@@ -359,7 +371,7 @@ def _cmd_trace(args: argparse.Namespace) -> int:
     print(f"wrote overlay video to {output_path}", file=sys.stderr)
 
     if args.data is not None:
-        _write_data(args.data, cache, fit, info.fps)
+        _write_data(args.data, cache, ball_fit, club_fit, info.fps)
         print(f"wrote trajectory data to {args.data}", file=sys.stderr)
 
     return 0
@@ -367,18 +379,31 @@ def _cmd_trace(args: argparse.Namespace) -> int:
 
 def _cmd_render(args: argparse.Namespace) -> int:
     cache = Cache.load(args.cache)
-    if cache.clicks.shape[0] < 4:
+    if cache.ball_clicks.shape[0] < 4 and cache.club_clicks.shape[0] < 4:
         print(
-            "error: cache has fewer than 4 clicks; cannot fit a spline", file=sys.stderr
+            "error: cache has fewer than 4 clicks for either ball or club; cannot fit a spline", file=sys.stderr
         )
         return 1
-    smoothing = (
-        _parse_smoothing(args.smoothing)
-        if args.smoothing is not None
-        else cache.meta.get("smoothing")
-    )
-    stab = stabilize_clicks(cache.clicks, cache.homographies)
-    fit = fit_trajectory(stab, smoothing=smoothing)
+
+    ball_fit = None
+    if cache.ball_clicks.shape[0] >= 4:
+        smoothing = (
+            _parse_smoothing(args.smoothing)
+            if args.smoothing is not None
+            else cache.meta.get("smoothing")
+        )
+        ball_stab = stabilize_clicks(cache.ball_clicks, cache.homographies)
+        ball_fit = fit_trajectory(ball_stab, smoothing=smoothing)
+
+    club_fit = None
+    if cache.club_clicks.shape[0] >= 4:
+        c_smoothing = (
+            _parse_smoothing(args.smoothing)
+            if args.smoothing is not None
+            else cache.meta.get("club_smoothing")
+        )
+        c_stab = stabilize_clicks(cache.club_clicks, cache.homographies)
+        club_fit = fit_trajectory(c_stab, smoothing=c_smoothing)
     input_path = args.input or Path(cache.meta.get("input_path", ""))
     if not input_path or not input_path.exists():
         print(
@@ -389,18 +414,21 @@ def _cmd_render(args: argparse.Namespace) -> int:
     processing_path = maybe_preprocess_hdr(input_path)
     frames, info = read_video_frames(processing_path)
     output_path = args.output or input_path.with_suffix(".traced" + input_path.suffix)
-    style = RenderStyle(
+    ball_style = RenderStyle(
         start_color_bgr=hex_to_bgr(args.start_color),
         end_color_bgr=hex_to_bgr(args.end_color),
         start_width=args.start_width,
         end_width=args.end_width,
     )
+    club_style = _default_club_style(ball_style)
     render_overlay(
         frames=frames,
         homographies=cache.homographies,
-        fit=fit,
+        ball_fit=ball_fit,
+        club_fit=club_fit,
         impact_frame=cache.impact_frame,
-        style=style,
+        ball_style=ball_style,
+        club_style=club_style,
         fps=info.fps,
         output_path=output_path,
         source_video_path=processing_path,
@@ -408,7 +436,7 @@ def _cmd_render(args: argparse.Namespace) -> int:
     print(f"wrote overlay video to {output_path}", file=sys.stderr)
 
     if args.data is not None:
-        _write_data(args.data, cache, fit, info.fps)
+        _write_data(args.data, cache, ball_fit, club_fit, info.fps)
         print(f"wrote trajectory data to {args.data}", file=sys.stderr)
     return 0
 
@@ -426,11 +454,28 @@ def _cache_geometry_matches(cache_path: Path, info) -> bool:
     )
 
 
-def _write_data(path: Path, cache: Cache, fit: TrajectoryFit, fps: float) -> None:
+def _write_data(path: Path, cache: Cache, ball_fit: TrajectoryFit | None, club_fit: TrajectoryFit | None, fps: float) -> None:
     rows = []
-    for t in range(fit.t_first, fit.t_last + 1):
-        xs, ys = fit.evaluate(float(t))
-        rows.append({"frame": t, "time_s": t / fps, "x_stab": float(xs[0]), "y_stab": float(ys[0])})
+    t_first, t_last = 999999, -1
+    if ball_fit is not None:
+        t_first = min(t_first, ball_fit.t_first)
+        t_last = max(t_last, ball_fit.t_last)
+    if club_fit is not None:
+        t_first = min(t_first, club_fit.t_first)
+        t_last = max(t_last, club_fit.t_last)
+
+    if t_first <= t_last:
+        for t in range(t_first, t_last + 1):
+            row = {"frame": t, "time_s": t / fps}
+            if ball_fit is not None and ball_fit.t_first <= t <= ball_fit.t_last:
+                xs, ys = ball_fit.evaluate(float(t))
+                row["x_stab"] = float(xs[0])
+                row["y_stab"] = float(ys[0])
+            if club_fit is not None and club_fit.t_first <= t <= club_fit.t_last:
+                xs, ys = club_fit.evaluate(float(t))
+                row["club_x_stab"] = float(xs[0])
+                row["club_y_stab"] = float(ys[0])
+            rows.append(row)
 
     suffix = path.suffix.lower()
     if suffix == ".json":
@@ -438,7 +483,8 @@ def _write_data(path: Path, cache: Cache, fit: TrajectoryFit, fps: float) -> Non
             json.dumps(
                 {
                     "impact_frame": cache.impact_frame,
-                    "smoothing": fit.smoothing,
+                    "smoothing": ball_fit.smoothing if ball_fit else None,
+                    "club_smoothing": club_fit.smoothing if club_fit else None,
                     "trajectory": rows,
                 },
                 indent=2,
@@ -446,9 +492,22 @@ def _write_data(path: Path, cache: Cache, fit: TrajectoryFit, fps: float) -> Non
         )
     else:
         with path.open("w") as f:
-            f.write("frame,time_s,x_stab,y_stab\n")
+            f.write("frame,time_s,x_stab,y_stab,club_x_stab,club_y_stab\n")
             for r in rows:
-                f.write(f"{r['frame']},{r['time_s']:.6f},{r['x_stab']:.3f},{r['y_stab']:.3f}\n")
+                x = f"{r['x_stab']:.3f}" if "x_stab" in r else ""
+                y = f"{r['y_stab']:.3f}" if "y_stab" in r else ""
+                cx = f"{r['club_x_stab']:.3f}" if "club_x_stab" in r else ""
+                cy = f"{r['club_y_stab']:.3f}" if "club_y_stab" in r else ""
+                f.write(f"{r['frame']},{r['time_s']:.6f},{x},{y},{cx},{cy}\n")
+
+
+def _default_club_style(ball_style: RenderStyle) -> RenderStyle:
+    return RenderStyle(
+        start_color_bgr=(255, 100, 100),
+        end_color_bgr=(255, 150, 150),
+        start_width=max(1, ball_style.start_width - 1),
+        end_width=max(1, ball_style.end_width - 1),
+    )
 
 
 def _parse_smoothing(value: str | None) -> float | None:

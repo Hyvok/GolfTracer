@@ -105,6 +105,21 @@ class ConfigArgumentParser(argparse.ArgumentParser):
             return []
         return shlex.split(stripped)
 
+    def _read_args_from_files(self, arg_strings: list[str]) -> list[str]:
+        new_arg_strings = []
+        for arg_string in arg_strings:
+            if arg_string.startswith(self.fromfile_prefix_chars):
+                filename = arg_string[1:]
+                try:
+                    with open(filename, encoding="utf-8") as f:
+                        for line in f:
+                            new_arg_strings.extend(self.convert_arg_line_to_args(line))
+                except Exception as e:
+                    self.error(str(e))
+            else:
+                new_arg_strings.append(arg_string)
+        return new_arg_strings
+
 
 def _add_layer_flags(
     parser: argparse.ArgumentParser,
@@ -373,7 +388,7 @@ def _config_file_parses(path: Path, lenient: bool = False) -> bool:
     treats it as a hard failure.
     """
     try:
-        with path.open() as f:
+        with path.open(encoding="utf-8") as f:
             for line in f:
                 stripped = line.strip()
                 if stripped and not stripped.startswith("#"):

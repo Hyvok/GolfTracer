@@ -45,12 +45,13 @@ def hex_to_bgr(hex_str: str) -> tuple[int, int, int]:
 def render_overlay(
     frames: Sequence[np.ndarray],
     homographies: np.ndarray,
-    fit: TrajectoryFit,
+    fit: TrajectoryFit | None,
     impact_frame: int,
     style: RenderStyle,
     fps: float,
     output_path: str | Path,
     source_video_path: str | Path | None = None,
+    club_fit: TrajectoryFit | None = None,
 ) -> None:
     h, w = frames[0].shape[:2]
     output_path = Path(output_path)
@@ -73,31 +74,70 @@ def render_overlay(
             source_video_path, out_container
         )
 
-    t_last = fit.t_last
-    t_first = max(impact_frame, fit.t_first)
+    t_last = -1
+    t_first = 999999
+    if fit is not None:
+        t_last = max(t_last, fit.t_last)
+        t_first = min(t_first, max(impact_frame, fit.t_first))
+    if club_fit is not None:
+        t_last = max(t_last, club_fit.t_last)
+        t_first = min(t_first, max(impact_frame, club_fit.t_first))
+
+    if t_first == 999999:
+        t_first = impact_frame
+
+    club_style = RenderStyle(color_bgr=(255, 100, 100), thickness=max(1, style.thickness - 1)) # e.g., slightly thinner and blue-ish for club
 
     for i, raw in enumerate(tqdm(frames, desc="rendering", unit="frame")):
         canvas = raw.copy()
         if i >= t_first:
-            t_max = min(i, t_last)
-            pts_pixel, ts_eval = _trajectory_pixels_for_frame(
-                fit=fit,
-                cum_H=homographies[i],
-                t_first=t_first,
-                t_max=t_max,
-            )
-            if pts_pixel.shape[0] >= 2:
-                _draw_gradient_polyline(
-                    canvas, pts_pixel, ts_eval, t_first, t_last, style
+            # draw club
+            if club_fit is not None and i >= max(impact_frame, club_fit.t_first):
+                c_t_first = max(impact_frame, club_fit.t_first)
+                c_t_max = min(i, club_fit.t_last)
+                pts_pixel, ts_eval = _trajectory_pixels_for_frame(
+                    fit=club_fit,
+                    cum_H=homographies[i],
+                    t_first=c_t_first,
+                    t_max=c_t_max,
                 )
-            cv2.circle(
-                canvas,
-                (round(float(pts_pixel[0, 0])), round(float(pts_pixel[0, 1]))),
-                max(1, style.thickness // 2),
-                style.color_bgr,
-                thickness=-1,
-                lineType=cv2.LINE_AA,
-            )
+                if pts_pixel.shape[0] >= 2:
+                    _draw_gradient_polyline(
+                        canvas, pts_pixel, ts_eval, c_t_first, club_fit.t_last, club_style
+                    )
+                if pts_pixel.shape[0] >= 1:
+                    cv2.circle(
+                        canvas,
+                        (round(float(pts_pixel[0, 0])), round(float(pts_pixel[0, 1]))),
+                        max(1, club_style.thickness // 2),
+                        club_style.color_bgr,
+                        thickness=-1,
+                        lineType=cv2.LINE_AA,
+                    )
+
+            # draw ball
+            if fit is not None and i >= max(impact_frame, fit.t_first):
+                b_t_first = max(impact_frame, fit.t_first)
+                b_t_max = min(i, fit.t_last)
+                pts_pixel, ts_eval = _trajectory_pixels_for_frame(
+                    fit=fit,
+                    cum_H=homographies[i],
+                    t_first=b_t_first,
+                    t_max=b_t_max,
+                )
+                if pts_pixel.shape[0] >= 2:
+                    _draw_gradient_polyline(
+                        canvas, pts_pixel, ts_eval, b_t_first, fit.t_last, style
+                    )
+                if pts_pixel.shape[0] >= 1:
+                    cv2.circle(
+                        canvas,
+                        (round(float(pts_pixel[0, 0])), round(float(pts_pixel[0, 1]))),
+                        max(1, style.thickness // 2),
+                        style.color_bgr,
+                        thickness=-1,
+                        lineType=cv2.LINE_AA,
+                    )
 
         av_frame = av.VideoFrame.from_ndarray(canvas, format="bgr24")
         for packet in video_stream.encode(av_frame):

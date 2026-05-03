@@ -37,6 +37,8 @@ LOUPE_ZOOM = 4
 DOT_RADIUS = 5
 CURRENT_MARK_COLOR = (0, 255, 255)  # BGR yellow
 PREV_DOT_COLOR = (0, 200, 0)  # BGR green
+CLUB_MARK_COLOR = (255, 0, 255) # BGR magenta
+CLUB_DOT_COLOR = (255, 100, 100) # BGR light blue
 HUD_COLOR = (255, 255, 255)
 HUD_SHADOW = (0, 0, 0)
 
@@ -228,6 +230,7 @@ class AnnotatorWindow(QMainWindow):
         self.current = max(0, impact_frame - 1)
         self.stabilized = False
         self.finished = False
+        self.club_mode = False
 
         self.canvas = FrameCanvas()
         self.canvas.leftClicked.connect(self._on_left_click)
@@ -270,44 +273,57 @@ class AnnotatorWindow(QMainWindow):
         return float(warped[0, 0, 0]), float(warped[0, 0, 1])
 
     def _draw_previous_dots(self, canvas: np.ndarray, frame_idx: int) -> None:
-        for click_frame, x, y in self.cache.clicks:
-            click_frame = int(click_frame)
-            if click_frame == frame_idx:
-                continue
-            cx, cy = self._project_click_to_current(click_frame, float(x), float(y), frame_idx)
-            cv2.circle(
-                canvas,
-                (round(cx), round(cy)),
-                DOT_RADIUS,
-                PREV_DOT_COLOR,
-                thickness=1,
-                lineType=cv2.LINE_AA,
-            )
+        def _draw(clicks, color):
+            if clicks is None or not clicks.size:
+                return
+            for click_frame, x, y in clicks:
+                click_frame = int(click_frame)
+                if click_frame == frame_idx:
+                    continue
+                cx, cy = self._project_click_to_current(click_frame, float(x), float(y), frame_idx)
+                cv2.circle(
+                    canvas,
+                    (round(cx), round(cy)),
+                    DOT_RADIUS,
+                    color,
+                    thickness=1,
+                    lineType=cv2.LINE_AA,
+                )
+        _draw(self.cache.clicks, PREV_DOT_COLOR)
+        _draw(self.cache.club_clicks, CLUB_DOT_COLOR)
 
     def _draw_current_mark(self, canvas: np.ndarray, frame_idx: int) -> None:
-        for click_frame, x, y in self.cache.clicks:
-            if int(click_frame) != frame_idx:
-                continue
-            if self.stabilized:
-                cx, cy = self._project_click_to_current(
-                    int(click_frame), float(x), float(y), frame_idx
-                )
-            else:
-                cx, cy = float(x), float(y)
-            ix, iy = round(cx), round(cy)
-            cv2.line(canvas, (ix - 6, iy), (ix + 6, iy), CURRENT_MARK_COLOR, 1, cv2.LINE_AA)
-            cv2.line(canvas, (ix, iy - 6), (ix, iy + 6), CURRENT_MARK_COLOR, 1, cv2.LINE_AA)
-            return
+        def _draw(clicks, color):
+            if clicks is None or not clicks.size:
+                return
+            for click_frame, x, y in clicks:
+                if int(click_frame) != frame_idx:
+                    continue
+                if self.stabilized:
+                    cx, cy = self._project_click_to_current(
+                        int(click_frame), float(x), float(y), frame_idx
+                    )
+                else:
+                    cx, cy = float(x), float(y)
+                ix, iy = round(cx), round(cy)
+                cv2.line(canvas, (ix - 6, iy), (ix + 6, iy), color, 1, cv2.LINE_AA)
+                cv2.line(canvas, (ix, iy - 6), (ix, iy + 6), color, 1, cv2.LINE_AA)
+
+        _draw(self.cache.clicks, CURRENT_MARK_COLOR)
+        _draw(self.cache.club_clicks, CLUB_MARK_COLOR)
 
     def _draw_hud(self, canvas: np.ndarray, frame_idx: int) -> None:
-        n_clicks = self.cache.clicks.shape[0]
-        marked = " *" if any(int(c[0]) == frame_idx for c in self.cache.clicks) else ""
+        n_clicks = self.cache.clicks.shape[0] if self.cache.clicks is not None and self.cache.clicks.size else 0
+        n_club_clicks = self.cache.club_clicks.shape[0] if self.cache.club_clicks is not None and self.cache.club_clicks.size else 0
+        marked = " *" if self.cache.clicks is not None and self.cache.clicks.size and any(int(c[0]) == frame_idx for c in self.cache.clicks) else ""
+        c_marked = " *" if self.cache.club_clicks is not None and self.cache.club_clicks.size and any(int(c[0]) == frame_idx for c in self.cache.club_clicks) else ""
         lines = [
-            f"frame {frame_idx + 1}/{self.n}{marked}",
+            f"frame {frame_idx + 1}/{self.n}{marked}{c_marked}",
             f"impact: {self.impact_frame + 1}",
-            f"clicks: {n_clicks}",
+            f"clicks: ball={n_clicks} club={n_club_clicks}",
             f"mode: {'STABILIZED' if self.stabilized else 'raw'}",
-            "L-click=mark+adv  R-click=unmark  u=undo  s=stab  f=finish  Esc=quit",
+            f"target: {'CLUB' if self.club_mode else 'BALL'}",
+            "L-click=mark+adv  R-click=unmark  u=undo  s=stab  c=target  f=finish  Esc=quit",
         ]
         for i, text in enumerate(lines):
             y = 28 + i * 22
@@ -337,30 +353,47 @@ class AnnotatorWindow(QMainWindow):
             self._autosave()
             self._refresh()
 
+    def _get_active_clicks(self) -> np.ndarray:
+        if self.club_mode:
+            if self.cache.club_clicks is None:
+                self.cache.club_clicks = np.zeros((0, 3), dtype=np.float64)
+            return self.cache.club_clicks
+        else:
+            if self.cache.clicks is None:
+                self.cache.clicks = np.zeros((0, 3), dtype=np.float64)
+            return self.cache.clicks
+
+    def _set_active_clicks(self, new_clicks: np.ndarray) -> None:
+        if self.club_mode:
+            self.cache.club_clicks = new_clicks
+        else:
+            self.cache.clicks = new_clicks
+
     def _set_click(self, frame_idx: int, x: float, y: float) -> None:
-        existing = self.cache.clicks
+        existing = self._get_active_clicks()
         mask = existing[:, 0].astype(int) != frame_idx if existing.size else np.zeros(0, dtype=bool)
         kept = existing[mask] if existing.size else existing
         new_row = np.array([[float(frame_idx), float(x), float(y)]], dtype=np.float64)
-        self.cache.clicks = np.vstack([kept, new_row]) if kept.size else new_row
-        self.cache.clicks = self.cache.clicks[self.cache.clicks[:, 0].argsort()]
+        new_clicks = np.vstack([kept, new_row]) if kept.size else new_row
+        self._set_active_clicks(new_clicks[new_clicks[:, 0].argsort()])
 
     def _remove_click(self, frame_idx: int) -> bool:
-        existing = self.cache.clicks
+        existing = self._get_active_clicks()
         if not existing.size:
             return False
         mask = existing[:, 0].astype(int) != frame_idx
         if mask.all():
             return False
-        self.cache.clicks = existing[mask]
+        self._set_active_clicks(existing[mask])
         return True
 
     def _undo_last(self) -> None:
-        if not self.cache.clicks.size:
+        existing = self._get_active_clicks()
+        if not existing.size:
             return
-        last_idx = int(np.argmax(self.cache.clicks[:, 0]))
-        target_frame = int(self.cache.clicks[last_idx, 0])
-        self.cache.clicks = np.delete(self.cache.clicks, last_idx, axis=0)
+        last_idx = int(np.argmax(existing[:, 0]))
+        target_frame = int(existing[last_idx, 0])
+        self._set_active_clicks(np.delete(existing, last_idx, axis=0))
         self.current = target_frame
         self._autosave()
         self._refresh()
@@ -383,6 +416,9 @@ class AnnotatorWindow(QMainWindow):
                 self._refresh()
         elif key == Qt.Key.Key_S:
             self.stabilized = not self.stabilized
+            self._refresh()
+        elif key == Qt.Key.Key_C:
+            self.club_mode = not self.club_mode
             self._refresh()
         elif key == Qt.Key.Key_U:
             self._undo_last()

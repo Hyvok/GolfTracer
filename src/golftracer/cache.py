@@ -28,8 +28,15 @@ class Cache:
 
     impact_frame: int
 
+    club_clicks: np.ndarray | None = None
+    """User-marked clubhead positions, shape (N_clicks, 3): (frame_idx, x_px, y_px)
+    in the *raw* pixel coordinates of each frame (not stabilized)."""
+
     fit_x: np.ndarray | None = None
     fit_y: np.ndarray | None = None
+
+    club_fit_x: np.ndarray | None = None
+    club_fit_y: np.ndarray | None = None
 
     meta: dict = field(default_factory=dict)
 
@@ -40,9 +47,12 @@ class Cache:
             path,
             homographies=self.homographies,
             clicks=self.clicks,
+            club_clicks=np.asarray([]) if self.club_clicks is None else self.club_clicks,
             impact_frame=np.int64(self.impact_frame),
             fit_x=np.asarray([]) if self.fit_x is None else self.fit_x,
             fit_y=np.asarray([]) if self.fit_y is None else self.fit_y,
+            club_fit_x=np.asarray([]) if self.club_fit_x is None else self.club_fit_x,
+            club_fit_y=np.asarray([]) if self.club_fit_y is None else self.club_fit_y,
             meta_json=np.asarray(json.dumps(self.meta)),
         )
 
@@ -52,12 +62,18 @@ class Cache:
         data = np.load(path, allow_pickle=False)
         fit_x = data["fit_x"]
         fit_y = data["fit_y"]
+        club_clicks = data.get("club_clicks", np.asarray([]))
+        club_fit_x = data.get("club_fit_x", np.asarray([]))
+        club_fit_y = data.get("club_fit_y", np.asarray([]))
         return cls(
             homographies=data["homographies"],
             clicks=data["clicks"],
+            club_clicks=club_clicks if club_clicks.size else None,
             impact_frame=int(data["impact_frame"]),
             fit_x=fit_x if fit_x.size else None,
             fit_y=fit_y if fit_y.size else None,
+            club_fit_x=club_fit_x if club_fit_x.size else None,
+            club_fit_y=club_fit_y if club_fit_y.size else None,
             meta=json.loads(str(data["meta_json"])),
         )
 

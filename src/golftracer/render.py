@@ -94,11 +94,15 @@ def render_overlay(
                 )
             cv2.circle(
                 canvas,
-                (round(float(pts_pixel[0, 0])), round(float(pts_pixel[0, 1]))),
-                max(1, style.start_width // 2),
+                (
+                    round(float(pts_pixel[0, 0]) * LINE_SHIFT_SCALE),
+                    round(float(pts_pixel[0, 1]) * LINE_SHIFT_SCALE),
+                ),
+                max(1, style.start_width // 2) * LINE_SHIFT_SCALE,
                 style.start_color_bgr,
                 thickness=-1,
                 lineType=cv2.LINE_AA,
+                shift=LINE_SHIFT,
             )
 
         av_frame = av.VideoFrame.from_ndarray(canvas, format="bgr24")
@@ -123,7 +127,18 @@ def render_overlay(
     out_container.close()
 
 
-SUB_FRAMES_PER_FRAME = 4
+# Trajectory sampling. 16x oversampling per source frame brings each rendered
+# segment down to ~1 pixel in typical pixel-space trajectories, so per-segment
+# color/width changes blend visually instead of producing visible "joints" at
+# every sub-frame transition.
+SUB_FRAMES_PER_FRAME = 16
+
+# OpenCV ``cv2.line`` accepts a ``shift`` parameter — endpoints are interpreted
+# as integers in units of 1 / (1 << shift) pixels. shift=4 -> 1/16 px precision,
+# which lets the antialiaser place segment ends sub-pixel and dramatically
+# smooths joints between adjacent segments.
+LINE_SHIFT = 4
+LINE_SHIFT_SCALE = 1 << LINE_SHIFT
 
 
 def _trajectory_pixels_for_frame(
@@ -154,8 +169,13 @@ def _draw_gradient_polyline(
     from start to end across the trajectory's t range. Anchoring progress to
     t_last keeps every segment's color/width identical across rendered frames
     as the trace grows; only the leading edge advances through the gradient.
+
+    Endpoints are rendered at sub-pixel precision via ``cv2.line``'s ``shift``
+    argument so the antialiaser doesn't snap each segment to the integer grid
+    — this is what hides the per-segment joints visually.
     """
     span_t = max(1.0, float(t_last - t_first))
+    pts_shifted = (pts_pixel * LINE_SHIFT_SCALE).round().astype(np.int32)
     for j in range(pts_pixel.shape[0] - 1):
         progress = float((ts[j + 1] - t_first) / span_t)
         progress = min(max(progress, 0.0), 1.0)
@@ -164,9 +184,9 @@ def _draw_gradient_polyline(
             1,
             round(style.start_width * (1.0 - progress) + style.end_width * progress),
         )
-        p0 = (round(float(pts_pixel[j, 0])), round(float(pts_pixel[j, 1])))
-        p1 = (round(float(pts_pixel[j + 1, 0])), round(float(pts_pixel[j + 1, 1])))
-        cv2.line(canvas, p0, p1, color, width, cv2.LINE_AA)
+        p0 = (int(pts_shifted[j, 0]), int(pts_shifted[j, 1]))
+        p1 = (int(pts_shifted[j + 1, 0]), int(pts_shifted[j + 1, 1]))
+        cv2.line(canvas, p0, p1, color, width, cv2.LINE_AA, LINE_SHIFT)
 
 
 def _lerp_bgr(

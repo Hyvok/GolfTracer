@@ -203,20 +203,28 @@ def _draw_trace_for_frame(
     if pts_pixel.shape[0] < 1:
         return
 
-    drawable = pts_pixel.shape[0] >= 2
+    if pts_pixel.shape[0] >= 2:
+        # Per-segment progress and (when needed) speed are identical across
+        # the layers of a single trace, so compute them once and reuse. This
+        # collapses the per-segment Python+scipy overhead that previously
+        # dominated the per-frame cost.
+        span_t = max(1.0, float(t_last - t_first))
+        progress = np.clip((ts_eval[1:] - t_first) / span_t, 0.0, 1.0)
+        speeds = None
+        if _trace_uses_speed(style):
+            v = fit.velocity(ts_eval)
+            seg_speed = (v[:-1] + v[1:]) * 0.5
+            speeds = (
+                np.clip(seg_speed / max_speed, 0.0, 1.0)
+                if max_speed > 0.0
+                else np.zeros_like(seg_speed)
+            )
 
-    if drawable and style.glow is not None:
-        _draw_blurred_polyline_layer(
-            canvas, pts_pixel, ts_eval, fit, t_first, t_last, style.glow, max_speed
-        )
-    if drawable:
-        _draw_polyline_layer(
-            canvas, pts_pixel, ts_eval, fit, t_first, t_last, style.body, max_speed
-        )
-    if drawable and style.core is not None:
-        _draw_polyline_layer(
-            canvas, pts_pixel, ts_eval, fit, t_first, t_last, style.core, max_speed
-        )
+        if style.glow is not None:
+            _draw_blurred_polyline_layer(canvas, pts_pixel, style.glow, progress, speeds)
+        _draw_polyline_layer(canvas, pts_pixel, style.body, progress, speeds)
+        if style.core is not None:
+            _draw_polyline_layer(canvas, pts_pixel, style.core, progress, speeds)
 
     cv2.circle(
         canvas,
@@ -251,102 +259,97 @@ def _trajectory_pixels_for_frame(
 def _draw_polyline_layer(
     canvas: np.ndarray,
     pts_pixel: np.ndarray,
-    ts: np.ndarray,
-    fit: TrajectoryFit,
-    t_first: int,
-    t_last: int,
     layer: LayerStyle,
-    max_speed: float,
+    progress: np.ndarray,
+    speeds: np.ndarray | None,
 ) -> None:
     """Per-segment colored line drawn directly onto ``canvas`` with sub-pixel
     endpoint precision. Used for body and core layers."""
+    colors = _layer_segment_colors(layer, progress, speeds)
+    widths = _layer_segment_widths(layer, progress)
     pts_shifted = (pts_pixel * LINE_SHIFT_SCALE).round().astype(np.int32)
     for j in range(pts_pixel.shape[0] - 1):
-        color = _segment_color(layer, j, ts, t_first, t_last, fit, max_speed)
-        width = _segment_width(layer, j, ts, t_first, t_last)
-        p0 = (int(pts_shifted[j, 0]), int(pts_shifted[j, 1]))
-        p1 = (int(pts_shifted[j + 1, 0]), int(pts_shifted[j + 1, 1]))
-        cv2.line(canvas, p0, p1, color, width, cv2.LINE_AA, LINE_SHIFT)
+        cv2.line(
+            canvas,
+            (int(pts_shifted[j, 0]), int(pts_shifted[j, 1])),
+            (int(pts_shifted[j + 1, 0]), int(pts_shifted[j + 1, 1])),
+            (int(colors[j, 0]), int(colors[j, 1]), int(colors[j, 2])),
+            int(widths[j]),
+            cv2.LINE_AA,
+            LINE_SHIFT,
+        )
 
 
 def _draw_blurred_polyline_layer(
     canvas: np.ndarray,
     pts_pixel: np.ndarray,
-    ts: np.ndarray,
-    fit: TrajectoryFit,
-    t_first: int,
-    t_last: int,
     layer: LayerStyle,
-    max_speed: float,
+    progress: np.ndarray,
+    speeds: np.ndarray | None,
 ) -> None:
-    """Glow path: render onto a transient canvas, Gaussian-blur, then alpha-
-    composite back. Sub-pixel endpoint precision is skipped because the blur
-    discards it anyway."""
-    glow_canvas = np.zeros_like(canvas)
+    """Glow path: render onto a transient canvas covering only the polyline's
+    bounding box, Gaussian-blur it, and alpha-composite the result into the
+    matching subregion of the main canvas. Sub-pixel endpoint precision is
+    skipped because the blur discards it anyway.
+    """
+    h, w = canvas.shape[:2]
+    blur_kernel = layer.blur if layer.blur > 0 else 0
+    if blur_kernel and blur_kernel % 2 == 0:
+        blur_kernel += 1
+    max_width = max(layer.start_width, layer.end_width)
+    # Pad the bbox by half the line width (so the AA stroke isn't clipped) plus
+    # half the blur kernel (so a line near the bbox edge isn't biased dark by
+    # OpenCV's BORDER_REFLECT_101 reflecting a too-narrow neighborhood).
+    pad = max_width // 2 + blur_kernel // 2 + 2
+
+    xs = pts_pixel[:, 0]
+    ys = pts_pixel[:, 1]
+    x0 = max(0, int(np.floor(xs.min())) - pad)
+    y0 = max(0, int(np.floor(ys.min())) - pad)
+    x1 = min(w, int(np.ceil(xs.max())) + pad)
+    y1 = min(h, int(np.ceil(ys.max())) + pad)
+    if x0 >= x1 or y0 >= y1:
+        return
+
+    colors = _layer_segment_colors(layer, progress, speeds)
+    widths = _layer_segment_widths(layer, progress)
+    glow_canvas = np.zeros((y1 - y0, x1 - x0, 3), dtype=canvas.dtype)
+    pts_int = pts_pixel.round().astype(np.int32)
     for j in range(pts_pixel.shape[0] - 1):
-        color = _segment_color(layer, j, ts, t_first, t_last, fit, max_speed)
-        width = _segment_width(layer, j, ts, t_first, t_last)
-        p0 = (round(float(pts_pixel[j, 0])), round(float(pts_pixel[j, 1])))
-        p1 = (round(float(pts_pixel[j + 1, 0])), round(float(pts_pixel[j + 1, 1])))
-        cv2.line(glow_canvas, p0, p1, color, width, cv2.LINE_AA)
-    if layer.blur > 0:
-        k = layer.blur if layer.blur % 2 == 1 else layer.blur + 1
-        glow_canvas = cv2.GaussianBlur(glow_canvas, (k, k), 0)
-    cv2.addWeighted(canvas, 1.0, glow_canvas, layer.opacity, 0, canvas)
+        cv2.line(
+            glow_canvas,
+            (int(pts_int[j, 0]) - x0, int(pts_int[j, 1]) - y0),
+            (int(pts_int[j + 1, 0]) - x0, int(pts_int[j + 1, 1]) - y0),
+            (int(colors[j, 0]), int(colors[j, 1]), int(colors[j, 2])),
+            int(widths[j]),
+            cv2.LINE_AA,
+        )
+    if blur_kernel > 0:
+        glow_canvas = cv2.GaussianBlur(glow_canvas, (blur_kernel, blur_kernel), 0)
+    roi = canvas[y0:y1, x0:x1]
+    cv2.addWeighted(roi, 1.0, glow_canvas, layer.opacity, 0, roi)
 
 
-def _segment_color(
+def _layer_segment_colors(
     layer: LayerStyle,
-    j: int,
-    ts: np.ndarray,
-    t_first: int,
-    t_last: int,
-    fit: TrajectoryFit,
-    max_speed: float,
-) -> tuple[int, int, int]:
-    if layer.color_by == "speed":
-        speeds = fit.velocity(ts[j : j + 2])
-        avg = float(np.mean(speeds))
-        axis = min(1.0, max(0.0, avg / max_speed)) if max_speed > 0 else 0.0
-    else:
-        axis = _segment_progress(j, ts, t_first, t_last)
-
-    color = _lerp_bgr(layer.start_color_bgr, layer.end_color_bgr, axis)
-
+    progress: np.ndarray,
+    speeds: np.ndarray | None,
+) -> np.ndarray:
+    """Vectorized per-segment color resolution. Returns an (N, 3) array of
+    BGR uint8-range floats; the caller indexes per-segment for cv2.line."""
+    axis = speeds if (layer.color_by == "speed" and speeds is not None) else progress
+    start = np.array(layer.start_color_bgr, dtype=np.float64)
+    end = np.array(layer.end_color_bgr, dtype=np.float64)
+    colors = start[None, :] + (end - start)[None, :] * axis[:, None]
     if layer.age_fade != "off":
-        progress = _segment_progress(j, ts, t_first, t_last)
-        multiplier = progress if layer.age_fade == "fade-from-start" else 1.0 - progress
-        color = _lerp_bgr((0, 0, 0), color, multiplier)
-
-    return color
+        mult = progress if layer.age_fade == "fade-from-start" else 1.0 - progress
+        colors *= mult[:, None]
+    return np.clip(colors, 0.0, 255.0)
 
 
-def _segment_width(
-    layer: LayerStyle,
-    j: int,
-    ts: np.ndarray,
-    t_first: int,
-    t_last: int,
-) -> int:
-    progress = _segment_progress(j, ts, t_first, t_last)
-    return max(
-        1,
-        round(layer.start_width * (1.0 - progress) + layer.end_width * progress),
-    )
-
-
-def _segment_progress(j: int, ts: np.ndarray, t_first: int, t_last: int) -> float:
-    span = max(1.0, float(t_last - t_first))
-    p = float((ts[j + 1] - t_first) / span)
-    return min(1.0, max(0.0, p))
-
-
-def _lerp_bgr(
-    c0: tuple[int, int, int],
-    c1: tuple[int, int, int],
-    t: float,
-) -> tuple[int, int, int]:
-    return tuple(round(c0[i] * (1.0 - t) + c1[i] * t) for i in range(3))
+def _layer_segment_widths(layer: LayerStyle, progress: np.ndarray) -> np.ndarray:
+    widths = layer.start_width * (1.0 - progress) + layer.end_width * progress
+    return np.maximum(1, np.round(widths).astype(np.int32))
 
 
 def _maybe_open_audio_passthrough(

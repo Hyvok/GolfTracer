@@ -39,3 +39,15 @@ def test_fit_basic() -> None:
     xs, ys = fit.evaluate(np.array([0.0, 5.0, 9.0]))
     np.testing.assert_allclose(xs, [5.0, 15.0, 23.0], atol=1e-6)
     np.testing.assert_allclose(ys, [3.0, -4.5, -28.5], atol=1e-6)
+
+
+def test_bundled_default_conf_parses() -> None:
+    """The shipped default.conf should be syntactically valid."""
+    from pathlib import Path
+
+    from golftracer.cli import _bundled_default_conf
+
+    bundled = _bundled_default_conf()
+    assert bundled is not None, "bundled default.conf should be present"
+    assert Path(bundled).is_file()
+

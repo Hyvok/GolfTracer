@@ -30,14 +30,16 @@ from golftracer.fit import TrajectoryFit
 
 @dataclass
 class RenderStyle:
-    color_bgr: tuple[int, int, int]
-    thickness: int
+    start_color_bgr: tuple[int, int, int]
+    end_color_bgr: tuple[int, int, int]
+    start_width: int
+    end_width: int
 
 
 def hex_to_bgr(hex_str: str) -> tuple[int, int, int]:
     s = hex_str.lstrip("#")
     if len(s) != 6:
-        raise ValueError(f"--color must be #RRGGBB, got {hex_str!r}")
+        raise ValueError(f"color must be #RRGGBB, got {hex_str!r}")
     r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
     return (b, g, r)
 
@@ -93,8 +95,8 @@ def render_overlay(
             cv2.circle(
                 canvas,
                 (round(float(pts_pixel[0, 0])), round(float(pts_pixel[0, 1]))),
-                max(1, style.thickness // 2),
-                style.color_bgr,
+                max(1, style.start_width // 2),
+                style.start_color_bgr,
                 thickness=-1,
                 lineType=cv2.LINE_AA,
             )
@@ -123,13 +125,6 @@ def render_overlay(
 
 SUB_FRAMES_PER_FRAME = 4
 
-# Trace style at the *end* of the trajectory (progress=1). Start (progress=0)
-# uses the user-chosen color and thickness verbatim. Gradient is anchored to
-# t_last so each segment looks the same in every rendered frame as the trace
-# grows — only the latest visible segment moves through the gradient.
-END_WHITE_MIX = 0.55
-END_THICKNESS_FRACTION = 0.5
-
 
 def _trajectory_pixels_for_frame(
     fit: TrajectoryFit,
@@ -155,24 +150,23 @@ def _draw_gradient_polyline(
     t_last: int,
     style: RenderStyle,
 ) -> None:
+    """Draw the polyline as per-segment colored lines, lerping color and width
+    from start to end across the trajectory's t range. Anchoring progress to
+    t_last keeps every segment's color/width identical across rendered frames
+    as the trace grows; only the leading edge advances through the gradient.
+    """
     span_t = max(1.0, float(t_last - t_first))
-    end_color = _mix_with_white(style.color_bgr, END_WHITE_MIX)
-    end_thickness = max(1, round(style.thickness * END_THICKNESS_FRACTION))
     for j in range(pts_pixel.shape[0] - 1):
         progress = float((ts[j + 1] - t_first) / span_t)
         progress = min(max(progress, 0.0), 1.0)
-        color = _lerp_bgr(style.color_bgr, end_color, progress)
-        thickness = max(
+        color = _lerp_bgr(style.start_color_bgr, style.end_color_bgr, progress)
+        width = max(
             1,
-            round(style.thickness * (1.0 - progress) + end_thickness * progress),
+            round(style.start_width * (1.0 - progress) + style.end_width * progress),
         )
         p0 = (round(float(pts_pixel[j, 0])), round(float(pts_pixel[j, 1])))
         p1 = (round(float(pts_pixel[j + 1, 0])), round(float(pts_pixel[j + 1, 1])))
-        cv2.line(canvas, p0, p1, color, thickness, cv2.LINE_AA)
-
-
-def _mix_with_white(bgr: tuple[int, int, int], t: float) -> tuple[int, int, int]:
-    return tuple(round(c * (1.0 - t) + 255.0 * t) for c in bgr)
+        cv2.line(canvas, p0, p1, color, width, cv2.LINE_AA)
 
 
 def _lerp_bgr(

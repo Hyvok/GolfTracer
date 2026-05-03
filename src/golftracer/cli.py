@@ -3,12 +3,18 @@
 Subcommands:
 - ``trace``  full pipeline: precompute geometry → annotate → fit → render
 - ``render`` re-render an overlay video from an existing sidecar cache
+
+Default visual parameters (start/end color, start/end width) are loaded
+from a bundled config file at ``src/golftracer/default.conf``. Pass
+``--config PATH`` to swap in your own. Individual CLI flags override
+whichever config file is in effect.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -21,12 +27,37 @@ from golftracer.geometry import precompute_homographies, read_video_frames
 from golftracer.preprocess import maybe_preprocess_hdr
 from golftracer.render import RenderStyle, hex_to_bgr, render_overlay
 
+SUBCOMMANDS = ("trace", "render")
+
+
+class ConfigArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser that reads ``--flag value`` lines and full-line
+    ``# comments`` from @-prefixed config files (via
+    ``fromfile_prefix_chars='@'``). The leading-``#`` test is line-level so
+    hex colors like ``#FF3030`` survive as token values.
+    """
+
+    def convert_arg_line_to_args(self, arg_line: str) -> list[str]:
+        stripped = arg_line.strip()
+        if not stripped or stripped.startswith("#"):
+            return []
+        return shlex.split(stripped)
+
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="golftracer", description=__doc__)
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    argv_list = list(sys.argv[1:]) if argv is None else list(argv)
+    argv_list = _preprocess_config(argv_list)
 
-    p_trace = sub.add_parser("trace", help="trace a single golf shot from a video file")
+    parser = ConfigArgumentParser(prog="golftracer", description=__doc__)
+    sub = parser.add_subparsers(
+        dest="cmd", required=True, parser_class=ConfigArgumentParser
+    )
+
+    p_trace = sub.add_parser(
+        "trace",
+        help="trace a single golf shot from a video file",
+        fromfile_prefix_chars="@",
+    )
     p_trace.add_argument("input", type=Path, help="input video file")
     p_trace.add_argument(
         "-o", "--output", type=Path, default=None, help="output overlay video path"
@@ -34,9 +65,27 @@ def main(argv: list[str] | None = None) -> int:
     p_trace.add_argument(
         "-d", "--data", type=Path, default=None, help="optional trajectory CSV/JSON path"
     )
-    p_trace.add_argument("--color", default="#FF3030", help="trace color, #RRGGBB (default red)")
     p_trace.add_argument(
-        "--thickness", type=int, default=4, help="trace thickness in px (default 4)"
+        "--start-color",
+        default="#FF3030",
+        help="trace color at the impact end, #RRGGBB",
+    )
+    p_trace.add_argument(
+        "--end-color",
+        default="#FFFFFF",
+        help="trace color at the apex/landing end, #RRGGBB",
+    )
+    p_trace.add_argument(
+        "--start-width", type=int, default=4, help="trace width at the impact end, px"
+    )
+    p_trace.add_argument(
+        "--end-width", type=int, default=2, help="trace width at the apex/landing end, px"
+    )
+    p_trace.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="path to a config file to use instead of the bundled default",
     )
     p_trace.add_argument(
         "--impact-frame", type=int, default=None, help="override audio-based impact detection"
@@ -66,7 +115,11 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
-    p_render = sub.add_parser("render", help="re-render overlay from a saved cache")
+    p_render = sub.add_parser(
+        "render",
+        help="re-render overlay from a saved cache",
+        fromfile_prefix_chars="@",
+    )
     p_render.add_argument("cache", type=Path, help="path to .gt.npz cache file")
     p_render.add_argument(
         "input",
@@ -81,21 +134,115 @@ def main(argv: list[str] | None = None) -> int:
     p_render.add_argument(
         "-d", "--data", type=Path, default=None, help="optional trajectory data path"
     )
-    p_render.add_argument("--color", default="#FF3030")
-    p_render.add_argument("--thickness", type=int, default=4)
+    p_render.add_argument("--start-color", default="#FF3030")
+    p_render.add_argument("--end-color", default="#FFFFFF")
+    p_render.add_argument("--start-width", type=int, default=4)
+    p_render.add_argument("--end-width", type=int, default=2)
+    p_render.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="path to a config file to use instead of the bundled default",
+    )
     p_render.add_argument(
         "--smoothing",
         default=None,
         help="override the smoothing factor stored in the cache",
     )
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv_list)
     if args.cmd == "trace":
         return _cmd_trace(args)
     if args.cmd == "render":
         return _cmd_render(args)
     parser.print_help()
     return 2
+
+
+def _preprocess_config(argv: list[str]) -> list[str]:
+    """Inject ``@<config-path>`` after the subcommand so argparse's
+    ``fromfile_prefix_chars`` mechanism picks up our config file. If the user
+    passed ``--config X``, strip it and use X; otherwise use the bundled
+    default. A missing/invalid bundled config produces a stderr warning and
+    no @file injection (code defaults take effect); a missing/invalid user
+    ``--config`` is a hard error.
+    """
+    subcmd_idx: int | None = None
+    for i, arg in enumerate(argv):
+        if arg in SUBCOMMANDS:
+            subcmd_idx = i
+            break
+    if subcmd_idx is None:
+        return argv
+
+    user_config_path: Path | None = None
+    user_config_idx: int | None = None
+    i = subcmd_idx + 1
+    while i < len(argv):
+        if argv[i] == "--config":
+            if i + 1 >= len(argv):
+                # Let argparse complain about the missing value
+                return argv
+            user_config_path = Path(argv[i + 1])
+            user_config_idx = i
+            break
+        i += 1
+
+    if user_config_path is not None:
+        if not user_config_path.is_file():
+            print(
+                f"error: --config file not found: {user_config_path}",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        if not _config_file_parses(user_config_path):
+            sys.exit(2)
+        new_argv = argv[: user_config_idx] + argv[user_config_idx + 2 :]
+        new_argv.insert(subcmd_idx + 1, f"@{user_config_path}")
+        return new_argv
+
+    bundled = _bundled_default_conf()
+    if bundled is None:
+        return argv
+    new_argv = list(argv)
+    new_argv.insert(subcmd_idx + 1, f"@{bundled}")
+    return new_argv
+
+
+def _bundled_default_conf() -> Path | None:
+    bundled = Path(__file__).parent / "default.conf"
+    if not bundled.is_file():
+        print(
+            f"warning: bundled default config missing at {bundled}; using code defaults",
+            file=sys.stderr,
+        )
+        return None
+    if not _config_file_parses(bundled, lenient=True):
+        return None
+    return bundled
+
+
+def _config_file_parses(path: Path, lenient: bool = False) -> bool:
+    """Sanity-check a config file for shell-quoting issues so we can warn
+    (or error) before argparse starts producing confusing messages. ``lenient``
+    means failures are warnings; otherwise they print to stderr and the caller
+    treats it as a hard failure.
+    """
+    try:
+        with path.open() as f:
+            for line in f:
+                stripped = line.strip()
+                if stripped and not stripped.startswith("#"):
+                    shlex.split(stripped)
+    except OSError as e:
+        msg = f"could not read config {path}: {e}"
+        print(("warning: " if lenient else "error: ") + msg, file=sys.stderr)
+        return False
+    except ValueError as e:
+        msg = f"invalid syntax in config {path}: {e}"
+        print(("warning: " if lenient else "error: ") + msg, file=sys.stderr)
+        return False
+    return True
 
 
 def _cmd_trace(args: argparse.Namespace) -> int:
@@ -193,7 +340,12 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         cache.save(cache_path)
 
     output_path = args.output or args.input.with_suffix(".traced" + args.input.suffix)
-    style = RenderStyle(color_bgr=hex_to_bgr(args.color), thickness=args.thickness)
+    style = RenderStyle(
+        start_color_bgr=hex_to_bgr(args.start_color),
+        end_color_bgr=hex_to_bgr(args.end_color),
+        start_width=args.start_width,
+        end_width=args.end_width,
+    )
     render_overlay(
         frames=frames,
         homographies=cache.homographies,
@@ -237,7 +389,12 @@ def _cmd_render(args: argparse.Namespace) -> int:
     processing_path = maybe_preprocess_hdr(input_path)
     frames, info = read_video_frames(processing_path)
     output_path = args.output or input_path.with_suffix(".traced" + input_path.suffix)
-    style = RenderStyle(color_bgr=hex_to_bgr(args.color), thickness=args.thickness)
+    style = RenderStyle(
+        start_color_bgr=hex_to_bgr(args.start_color),
+        end_color_bgr=hex_to_bgr(args.end_color),
+        start_width=args.start_width,
+        end_width=args.end_width,
+    )
     render_overlay(
         frames=frames,
         homographies=cache.homographies,

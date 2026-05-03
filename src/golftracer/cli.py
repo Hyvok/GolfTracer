@@ -36,7 +36,7 @@ TOGGLE_CHOICES = ("on", "off")
 
 # Per-layer default values. The body's defaults are visible (it's always
 # drawn). Glow and core values only take effect when the corresponding
-# toggle is flipped to "on" — they're set to plausible "flame look"
+# toggle is flipped to "on" - they're set to plausible "flame look"
 # starting points so the result is visible the moment a user opts in.
 _BALL_BODY_DEFAULTS = {
     "start_color": "#FF3030",
@@ -373,7 +373,7 @@ def _config_file_parses(path: Path, lenient: bool = False) -> bool:
     treats it as a hard failure.
     """
     try:
-        with path.open() as f:
+        with path.open(encoding="utf-8") as f:
             for line in f:
                 stripped = line.strip()
                 if stripped and not stripped.startswith("#"):

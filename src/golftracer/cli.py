@@ -4,10 +4,11 @@ Subcommands:
 - ``trace``  full pipeline: precompute geometry → annotate → fit → render
 - ``render`` re-render an overlay video from an existing sidecar cache
 
-Default visual parameters (start/end color, start/end width) are loaded
-from a bundled config file at ``src/golftracer/default.conf``. Pass
-``--config PATH`` to swap in your own. Individual CLI flags override
-whichever config file is in effect.
+Visual parameters are loaded from a bundled config file at
+``src/golftracer/default.conf``. Each trace (ball, club) is composed of
+up to three draw layers (body, glow, core) — see the bundled config for
+the available knobs. Pass ``--config PATH`` to swap in your own; individual
+CLI flags override whichever config file is in effect.
 """
 
 from __future__ import annotations
@@ -25,9 +26,70 @@ from golftracer.cache import Cache, default_cache_path, make_meta
 from golftracer.fit import TrajectoryFit, fit_trajectory, stabilize_clicks
 from golftracer.geometry import precompute_homographies, read_video_frames
 from golftracer.preprocess import maybe_preprocess_hdr
-from golftracer.render import RenderStyle, hex_to_bgr, render_overlay
+from golftracer.render import LayerStyle, TraceStyle, hex_to_bgr, render_overlay
 
 SUBCOMMANDS = ("trace", "render")
+
+COLOR_BY_CHOICES = ("progress", "speed")
+AGE_FADE_CHOICES = ("off", "fade-from-start", "fade-from-end")
+TOGGLE_CHOICES = ("on", "off")
+
+# Per-layer default values. The body's defaults are visible (it's always
+# drawn). Glow and core values only take effect when the corresponding
+# toggle is flipped to "on" — they're set to plausible "flame look"
+# starting points so the result is visible the moment a user opts in.
+_BALL_BODY_DEFAULTS = {
+    "start_color": "#FF3030",
+    "end_color": "#FFFFFF",
+    "start_width": 4,
+    "end_width": 2,
+    "color_by": "progress",
+    "age_fade": "off",
+}
+_CLUB_BODY_DEFAULTS = {
+    "start_color": "#6464FF",
+    "end_color": "#9696FF",
+    "start_width": 3,
+    "end_width": 1,
+    "color_by": "progress",
+    "age_fade": "off",
+}
+_BALL_GLOW_DEFAULTS = {
+    "start_color": "#C86400",
+    "end_color": "#B40000",
+    "start_width": 20,
+    "end_width": 20,
+    "color_by": "speed",
+    "age_fade": "fade-from-start",
+    "blur": 25,
+    "opacity": 0.7,
+}
+_CLUB_GLOW_DEFAULTS = {
+    "start_color": "#6464FF",
+    "end_color": "#960000",
+    "start_width": 15,
+    "end_width": 15,
+    "color_by": "speed",
+    "age_fade": "fade-from-start",
+    "blur": 25,
+    "opacity": 0.7,
+}
+_BALL_CORE_DEFAULTS = {
+    "start_color": "#FFFFB4",
+    "end_color": "#FFFFFF",
+    "start_width": 2,
+    "end_width": 1,
+    "color_by": "speed",
+    "age_fade": "off",
+}
+_CLUB_CORE_DEFAULTS = {
+    "start_color": "#FFFF00",
+    "end_color": "#FFFFDC",
+    "start_width": 2,
+    "end_width": 1,
+    "color_by": "speed",
+    "age_fade": "off",
+}
 
 
 class ConfigArgumentParser(argparse.ArgumentParser):
@@ -42,6 +104,93 @@ class ConfigArgumentParser(argparse.ArgumentParser):
         if not stripped or stripped.startswith("#"):
             return []
         return shlex.split(stripped)
+
+
+def _add_layer_flags(
+    parser: argparse.ArgumentParser,
+    prefix: str,
+    defaults: dict,
+    *,
+    include_toggle: bool = False,
+    include_glow_knobs: bool = False,
+) -> None:
+    if include_toggle:
+        parser.add_argument(
+            f"--{prefix}", choices=TOGGLE_CHOICES, default="off",
+        )
+    parser.add_argument(f"--{prefix}-start-color", default=defaults["start_color"])
+    parser.add_argument(f"--{prefix}-end-color", default=defaults["end_color"])
+    parser.add_argument(
+        f"--{prefix}-color-by", choices=COLOR_BY_CHOICES, default=defaults["color_by"],
+    )
+    parser.add_argument(
+        f"--{prefix}-age-fade", choices=AGE_FADE_CHOICES, default=defaults["age_fade"],
+    )
+    parser.add_argument(
+        f"--{prefix}-start-width", type=int, default=defaults["start_width"],
+    )
+    parser.add_argument(
+        f"--{prefix}-end-width", type=int, default=defaults["end_width"],
+    )
+    if include_glow_knobs:
+        parser.add_argument(
+            f"--{prefix}-blur", type=int, default=defaults["blur"],
+        )
+        parser.add_argument(
+            f"--{prefix}-opacity", type=float, default=defaults["opacity"],
+        )
+
+
+def _add_visual_flags(parser: argparse.ArgumentParser) -> None:
+    _add_layer_flags(parser, "ball-body", _BALL_BODY_DEFAULTS)
+    _add_layer_flags(
+        parser, "ball-glow", _BALL_GLOW_DEFAULTS,
+        include_toggle=True, include_glow_knobs=True,
+    )
+    _add_layer_flags(
+        parser, "ball-core", _BALL_CORE_DEFAULTS, include_toggle=True,
+    )
+    _add_layer_flags(parser, "club-body", _CLUB_BODY_DEFAULTS)
+    _add_layer_flags(
+        parser, "club-glow", _CLUB_GLOW_DEFAULTS,
+        include_toggle=True, include_glow_knobs=True,
+    )
+    _add_layer_flags(
+        parser, "club-core", _CLUB_CORE_DEFAULTS, include_toggle=True,
+    )
+
+
+def _build_layer(args: argparse.Namespace, prefix: str, with_glow: bool = False) -> LayerStyle:
+    attr = prefix.replace("-", "_")
+
+    def _g(field: str):
+        return getattr(args, f"{attr}_{field}")
+
+    return LayerStyle(
+        start_color_bgr=hex_to_bgr(_g("start_color")),
+        end_color_bgr=hex_to_bgr(_g("end_color")),
+        start_width=_g("start_width"),
+        end_width=_g("end_width"),
+        color_by=_g("color_by"),
+        age_fade=_g("age_fade"),
+        blur=_g("blur") if with_glow else 0,
+        opacity=_g("opacity") if with_glow else 1.0,
+    )
+
+
+def _build_trace_style(args: argparse.Namespace, trace: str) -> TraceStyle:
+    body = _build_layer(args, f"{trace}-body")
+    glow = (
+        _build_layer(args, f"{trace}-glow", with_glow=True)
+        if getattr(args, f"{trace}_glow") == "on"
+        else None
+    )
+    core = (
+        _build_layer(args, f"{trace}-core")
+        if getattr(args, f"{trace}_core") == "on"
+        else None
+    )
+    return TraceStyle(body=body, glow=glow, core=core)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -64,22 +213,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_trace.add_argument(
         "-d", "--data", type=Path, default=None, help="optional trajectory CSV/JSON path"
-    )
-    p_trace.add_argument(
-        "--start-color",
-        default="#FF3030",
-        help="trace color at the impact end, #RRGGBB",
-    )
-    p_trace.add_argument(
-        "--end-color",
-        default="#FFFFFF",
-        help="trace color at the apex/landing end, #RRGGBB",
-    )
-    p_trace.add_argument(
-        "--start-width", type=int, default=4, help="trace width at the impact end, px"
-    )
-    p_trace.add_argument(
-        "--end-width", type=int, default=2, help="trace width at the apex/landing end, px"
     )
     p_trace.add_argument(
         "--config",
@@ -114,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
             "Try N*4 to N*25 if the trace passes too closely through noisy clicks."
         ),
     )
+    _add_visual_flags(p_trace)
 
     p_render = sub.add_parser(
         "render",
@@ -134,10 +268,6 @@ def main(argv: list[str] | None = None) -> int:
     p_render.add_argument(
         "-d", "--data", type=Path, default=None, help="optional trajectory data path"
     )
-    p_render.add_argument("--start-color", default="#FF3030")
-    p_render.add_argument("--end-color", default="#FFFFFF")
-    p_render.add_argument("--start-width", type=int, default=4)
-    p_render.add_argument("--end-width", type=int, default=2)
     p_render.add_argument(
         "--config",
         type=Path,
@@ -149,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="override the smoothing factor stored in the cache",
     )
+    _add_visual_flags(p_render)
 
     args = parser.parse_args(argv_list)
     if args.cmd == "trace":
@@ -298,7 +429,7 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         )
         cache = Cache(
             homographies=homographies,
-            clicks=np.zeros((0, 3), dtype=np.float64),
+            ball_clicks=np.zeros((0, 3), dtype=np.float64),
             impact_frame=impact_frame,
             meta=make_meta(
                 args.input, info.fps, info.width, info.height, args.max_side, info.n_frames
@@ -325,33 +456,40 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         print("annotation aborted; not rendering output (clicks remain in cache)", file=sys.stderr)
         return 0
 
-    if cache.clicks.shape[0] < 4:
+    if cache.ball_clicks.shape[0] < 4 and cache.club_clicks.shape[0] < 4:
         print(
-            f"error: need at least 4 clicks for the spline fit (got {cache.clicks.shape[0]})",
+            "error: need at least 4 clicks for either ball or club fit",
             file=sys.stderr,
         )
         return 1
 
     smoothing = _parse_smoothing(args.smoothing)
-    stab = stabilize_clicks(cache.clicks, cache.homographies)
-    fit = fit_trajectory(stab, smoothing=smoothing)
-    cache.meta["smoothing"] = fit.smoothing
+    ball_fit = None
+    if cache.ball_clicks.shape[0] >= 4:
+        ball_stab = stabilize_clicks(cache.ball_clicks, cache.homographies)
+        ball_fit = fit_trajectory(ball_stab, smoothing=smoothing)
+        cache.meta["smoothing"] = ball_fit.smoothing
+
+    club_fit = None
+    if cache.club_clicks.shape[0] >= 4:
+        club_stab = stabilize_clicks(cache.club_clicks, cache.homographies)
+        club_fit = fit_trajectory(club_stab, smoothing=smoothing)
+        cache.meta["club_smoothing"] = club_fit.smoothing
+
     if not args.no_cache:
         cache.save(cache_path)
 
     output_path = args.output or args.input.with_suffix(".traced" + args.input.suffix)
-    style = RenderStyle(
-        start_color_bgr=hex_to_bgr(args.start_color),
-        end_color_bgr=hex_to_bgr(args.end_color),
-        start_width=args.start_width,
-        end_width=args.end_width,
-    )
+    ball_style = _build_trace_style(args, "ball")
+    club_style = _build_trace_style(args, "club")
     render_overlay(
         frames=frames,
         homographies=cache.homographies,
-        fit=fit,
+        ball_fit=ball_fit,
+        club_fit=club_fit,
         impact_frame=cache.impact_frame,
-        style=style,
+        ball_style=ball_style,
+        club_style=club_style,
         fps=info.fps,
         output_path=output_path,
         source_video_path=processing_path,
@@ -359,7 +497,7 @@ def _cmd_trace(args: argparse.Namespace) -> int:
     print(f"wrote overlay video to {output_path}", file=sys.stderr)
 
     if args.data is not None:
-        _write_data(args.data, cache, fit, info.fps)
+        _write_data(args.data, cache, ball_fit, club_fit, info.fps)
         print(f"wrote trajectory data to {args.data}", file=sys.stderr)
 
     return 0
@@ -367,18 +505,31 @@ def _cmd_trace(args: argparse.Namespace) -> int:
 
 def _cmd_render(args: argparse.Namespace) -> int:
     cache = Cache.load(args.cache)
-    if cache.clicks.shape[0] < 4:
+    if cache.ball_clicks.shape[0] < 4 and cache.club_clicks.shape[0] < 4:
         print(
-            "error: cache has fewer than 4 clicks; cannot fit a spline", file=sys.stderr
+            "error: cache has fewer than 4 clicks for either ball or club; cannot fit a spline", file=sys.stderr
         )
         return 1
-    smoothing = (
-        _parse_smoothing(args.smoothing)
-        if args.smoothing is not None
-        else cache.meta.get("smoothing")
-    )
-    stab = stabilize_clicks(cache.clicks, cache.homographies)
-    fit = fit_trajectory(stab, smoothing=smoothing)
+
+    ball_fit = None
+    if cache.ball_clicks.shape[0] >= 4:
+        smoothing = (
+            _parse_smoothing(args.smoothing)
+            if args.smoothing is not None
+            else cache.meta.get("smoothing")
+        )
+        ball_stab = stabilize_clicks(cache.ball_clicks, cache.homographies)
+        ball_fit = fit_trajectory(ball_stab, smoothing=smoothing)
+
+    club_fit = None
+    if cache.club_clicks.shape[0] >= 4:
+        c_smoothing = (
+            _parse_smoothing(args.smoothing)
+            if args.smoothing is not None
+            else cache.meta.get("club_smoothing")
+        )
+        c_stab = stabilize_clicks(cache.club_clicks, cache.homographies)
+        club_fit = fit_trajectory(c_stab, smoothing=c_smoothing)
     input_path = args.input or Path(cache.meta.get("input_path", ""))
     if not input_path or not input_path.exists():
         print(
@@ -389,18 +540,16 @@ def _cmd_render(args: argparse.Namespace) -> int:
     processing_path = maybe_preprocess_hdr(input_path)
     frames, info = read_video_frames(processing_path)
     output_path = args.output or input_path.with_suffix(".traced" + input_path.suffix)
-    style = RenderStyle(
-        start_color_bgr=hex_to_bgr(args.start_color),
-        end_color_bgr=hex_to_bgr(args.end_color),
-        start_width=args.start_width,
-        end_width=args.end_width,
-    )
+    ball_style = _build_trace_style(args, "ball")
+    club_style = _build_trace_style(args, "club")
     render_overlay(
         frames=frames,
         homographies=cache.homographies,
-        fit=fit,
+        ball_fit=ball_fit,
+        club_fit=club_fit,
         impact_frame=cache.impact_frame,
-        style=style,
+        ball_style=ball_style,
+        club_style=club_style,
         fps=info.fps,
         output_path=output_path,
         source_video_path=processing_path,
@@ -408,7 +557,7 @@ def _cmd_render(args: argparse.Namespace) -> int:
     print(f"wrote overlay video to {output_path}", file=sys.stderr)
 
     if args.data is not None:
-        _write_data(args.data, cache, fit, info.fps)
+        _write_data(args.data, cache, ball_fit, club_fit, info.fps)
         print(f"wrote trajectory data to {args.data}", file=sys.stderr)
     return 0
 
@@ -426,11 +575,28 @@ def _cache_geometry_matches(cache_path: Path, info) -> bool:
     )
 
 
-def _write_data(path: Path, cache: Cache, fit: TrajectoryFit, fps: float) -> None:
+def _write_data(path: Path, cache: Cache, ball_fit: TrajectoryFit | None, club_fit: TrajectoryFit | None, fps: float) -> None:
     rows = []
-    for t in range(fit.t_first, fit.t_last + 1):
-        xs, ys = fit.evaluate(float(t))
-        rows.append({"frame": t, "time_s": t / fps, "x_stab": float(xs[0]), "y_stab": float(ys[0])})
+    t_first, t_last = 999999, -1
+    if ball_fit is not None:
+        t_first = min(t_first, ball_fit.t_first)
+        t_last = max(t_last, ball_fit.t_last)
+    if club_fit is not None:
+        t_first = min(t_first, club_fit.t_first)
+        t_last = max(t_last, club_fit.t_last)
+
+    if t_first <= t_last:
+        for t in range(t_first, t_last + 1):
+            row = {"frame": t, "time_s": t / fps}
+            if ball_fit is not None and ball_fit.t_first <= t <= ball_fit.t_last:
+                xs, ys = ball_fit.evaluate(float(t))
+                row["x_stab"] = float(xs[0])
+                row["y_stab"] = float(ys[0])
+            if club_fit is not None and club_fit.t_first <= t <= club_fit.t_last:
+                xs, ys = club_fit.evaluate(float(t))
+                row["club_x_stab"] = float(xs[0])
+                row["club_y_stab"] = float(ys[0])
+            rows.append(row)
 
     suffix = path.suffix.lower()
     if suffix == ".json":
@@ -438,7 +604,8 @@ def _write_data(path: Path, cache: Cache, fit: TrajectoryFit, fps: float) -> Non
             json.dumps(
                 {
                     "impact_frame": cache.impact_frame,
-                    "smoothing": fit.smoothing,
+                    "smoothing": ball_fit.smoothing if ball_fit else None,
+                    "club_smoothing": club_fit.smoothing if club_fit else None,
                     "trajectory": rows,
                 },
                 indent=2,
@@ -446,9 +613,13 @@ def _write_data(path: Path, cache: Cache, fit: TrajectoryFit, fps: float) -> Non
         )
     else:
         with path.open("w") as f:
-            f.write("frame,time_s,x_stab,y_stab\n")
+            f.write("frame,time_s,x_stab,y_stab,club_x_stab,club_y_stab\n")
             for r in rows:
-                f.write(f"{r['frame']},{r['time_s']:.6f},{r['x_stab']:.3f},{r['y_stab']:.3f}\n")
+                x = f"{r['x_stab']:.3f}" if "x_stab" in r else ""
+                y = f"{r['y_stab']:.3f}" if "y_stab" in r else ""
+                cx = f"{r['club_x_stab']:.3f}" if "club_x_stab" in r else ""
+                cy = f"{r['club_y_stab']:.3f}" if "club_y_stab" in r else ""
+                f.write(f"{r['frame']},{r['time_s']:.6f},{x},{y},{cx},{cy}\n")
 
 
 def _parse_smoothing(value: str | None) -> float | None:

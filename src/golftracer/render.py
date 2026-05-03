@@ -1,13 +1,17 @@
 """Render the overlay video.
 
+Each trace (ball and optionally club) is composed from up to three draw
+layers — an optional blurred glow underneath, the always-on body, and an
+optional bright core on top. Per layer, color is lerped between a start
+and end color along either trace position (``progress``) or per-segment
+speed, and may be additionally dimmed by age.
+
 For each output frame N:
 1. Evaluate the fitted polynomial in stabilized impact-frame coords for every
-   integer ``t`` in ``[impact_frame, min(N, t_last_click)]`` to get the
-   trajectory points to draw at this frame (the trace grows as N progresses
-   and freezes once we reach the last clicked frame).
+   integer ``t`` in ``[t_first, min(N, t_last)]``.
 2. Project each trajectory point through ``inv(cumulative_homography[N])`` to
    land in frame N's pixel space.
-3. Draw the resulting polyline with antialiasing.
+3. Draw the configured layers, club first (so the ball overlay sits on top).
 
 Output is H.264 in MP4 at the input video's FPS and resolution. The original
 audio stream is re-muxed unmodified.
@@ -19,6 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import Literal
 
 import av
 import cv2
@@ -28,12 +33,28 @@ from tqdm import tqdm
 from golftracer.fit import TrajectoryFit
 
 
+ColorBy = Literal["progress", "speed"]
+AgeFade = Literal["off", "fade-from-start", "fade-from-end"]
+
+
 @dataclass
-class RenderStyle:
+class LayerStyle:
     start_color_bgr: tuple[int, int, int]
     end_color_bgr: tuple[int, int, int]
     start_width: int
     end_width: int
+    color_by: ColorBy = "progress"
+    age_fade: AgeFade = "off"
+    # Glow-only knobs; ignored on body/core layers.
+    blur: int = 0
+    opacity: float = 1.0
+
+
+@dataclass
+class TraceStyle:
+    body: LayerStyle
+    glow: LayerStyle | None = None
+    core: LayerStyle | None = None
 
 
 def hex_to_bgr(hex_str: str) -> tuple[int, int, int]:
@@ -44,15 +65,32 @@ def hex_to_bgr(hex_str: str) -> tuple[int, int, int]:
     return (b, g, r)
 
 
+# Trajectory sampling. 16x oversampling per source frame brings each rendered
+# segment down to ~1 pixel in typical pixel-space trajectories, so per-segment
+# color/width changes blend visually instead of producing visible "joints" at
+# every sub-frame transition.
+SUB_FRAMES_PER_FRAME = 16
+
+# OpenCV ``cv2.line`` accepts a ``shift`` parameter — endpoints are interpreted
+# as integers in units of 1 / (1 << shift) pixels. shift=4 -> 1/16 px precision,
+# which lets the antialiaser place segment ends sub-pixel and dramatically
+# smooths joints between adjacent segments. Used by body/core; the glow path
+# is downstream of a Gaussian blur that wipes out sub-pixel placement anyway.
+LINE_SHIFT = 4
+LINE_SHIFT_SCALE = 1 << LINE_SHIFT
+
+
 def render_overlay(
     frames: Sequence[np.ndarray],
     homographies: np.ndarray,
-    fit: TrajectoryFit,
+    ball_fit: TrajectoryFit | None,
     impact_frame: int,
-    style: RenderStyle,
+    ball_style: TraceStyle,
     fps: float,
     output_path: str | Path,
     source_video_path: str | Path | None = None,
+    club_fit: TrajectoryFit | None = None,
+    club_style: TraceStyle | None = None,
 ) -> None:
     h, w = frames[0].shape[:2]
     output_path = Path(output_path)
@@ -75,34 +113,43 @@ def render_overlay(
             source_video_path, out_container
         )
 
-    t_last = fit.t_last
-    t_first = max(impact_frame, fit.t_first)
+    ball_t_first = (
+        max(impact_frame, ball_fit.t_first) if ball_fit is not None else None
+    )
+    ball_max_speed = (
+        _max_trace_speed(ball_fit) if ball_fit is not None and _trace_uses_speed(ball_style) else 1.0
+    )
+    club_max_speed = (
+        _max_trace_speed(club_fit)
+        if club_fit is not None and club_style is not None and _trace_uses_speed(club_style)
+        else 1.0
+    )
 
     for i, raw in enumerate(tqdm(frames, desc="rendering", unit="frame")):
         canvas = raw.copy()
-        if i >= t_first:
-            t_max = min(i, t_last)
-            pts_pixel, ts_eval = _trajectory_pixels_for_frame(
-                fit=fit,
+
+        if club_fit is not None and club_style is not None and i >= club_fit.t_first:
+            _draw_trace_for_frame(
+                canvas=canvas,
+                fit=club_fit,
+                style=club_style,
+                t_first=club_fit.t_first,
+                t_last=club_fit.t_last,
                 cum_H=homographies[i],
-                t_first=t_first,
-                t_max=t_max,
+                i=i,
+                max_speed=club_max_speed,
             )
-            if pts_pixel.shape[0] >= 2:
-                _draw_gradient_polyline(
-                    canvas, pts_pixel, ts_eval, t_first, t_last, style
-                )
-            cv2.circle(
-                canvas,
-                (
-                    round(float(pts_pixel[0, 0]) * LINE_SHIFT_SCALE),
-                    round(float(pts_pixel[0, 1]) * LINE_SHIFT_SCALE),
-                ),
-                max(1, style.start_width // 2) * LINE_SHIFT_SCALE,
-                style.start_color_bgr,
-                thickness=-1,
-                lineType=cv2.LINE_AA,
-                shift=LINE_SHIFT,
+
+        if ball_fit is not None and ball_t_first is not None and i >= ball_t_first:
+            _draw_trace_for_frame(
+                canvas=canvas,
+                fit=ball_fit,
+                style=ball_style,
+                t_first=ball_t_first,
+                t_last=ball_fit.t_last,
+                cum_H=homographies[i],
+                i=i,
+                max_speed=ball_max_speed,
             )
 
         av_frame = av.VideoFrame.from_ndarray(canvas, format="bgr24")
@@ -127,18 +174,70 @@ def render_overlay(
     out_container.close()
 
 
-# Trajectory sampling. 16x oversampling per source frame brings each rendered
-# segment down to ~1 pixel in typical pixel-space trajectories, so per-segment
-# color/width changes blend visually instead of producing visible "joints" at
-# every sub-frame transition.
-SUB_FRAMES_PER_FRAME = 16
+def _trace_uses_speed(style: TraceStyle) -> bool:
+    layers = (style.body, style.glow, style.core)
+    return any(layer is not None and layer.color_by == "speed" for layer in layers)
 
-# OpenCV ``cv2.line`` accepts a ``shift`` parameter — endpoints are interpreted
-# as integers in units of 1 / (1 << shift) pixels. shift=4 -> 1/16 px precision,
-# which lets the antialiaser place segment ends sub-pixel and dramatically
-# smooths joints between adjacent segments.
-LINE_SHIFT = 4
-LINE_SHIFT_SCALE = 1 << LINE_SHIFT
+
+def _max_trace_speed(fit: TrajectoryFit) -> float:
+    span = max(1, fit.t_last - fit.t_first)
+    ts = np.linspace(fit.t_first, fit.t_last, num=span * SUB_FRAMES_PER_FRAME + 1)
+    peak = float(np.max(fit.velocity(ts)))
+    return peak if peak > 0.0 else 1.0
+
+
+def _draw_trace_for_frame(
+    canvas: np.ndarray,
+    fit: TrajectoryFit,
+    style: TraceStyle,
+    t_first: int,
+    t_last: int,
+    cum_H: np.ndarray,
+    i: int,
+    max_speed: float,
+) -> None:
+    t_max = min(i, t_last)
+    pts_pixel, ts_eval = _trajectory_pixels_for_frame(
+        fit=fit, cum_H=cum_H, t_first=t_first, t_max=t_max,
+    )
+    if pts_pixel.shape[0] < 1:
+        return
+
+    if pts_pixel.shape[0] >= 2:
+        # Per-segment progress and (when needed) speed are identical across
+        # the layers of a single trace, so compute them once and reuse. This
+        # collapses the per-segment Python+scipy overhead that previously
+        # dominated the per-frame cost.
+        span_t = max(1.0, float(t_last - t_first))
+        progress = np.clip((ts_eval[1:] - t_first) / span_t, 0.0, 1.0)
+        speeds = None
+        if _trace_uses_speed(style):
+            v = fit.velocity(ts_eval)
+            seg_speed = (v[:-1] + v[1:]) * 0.5
+            speeds = (
+                np.clip(seg_speed / max_speed, 0.0, 1.0)
+                if max_speed > 0.0
+                else np.zeros_like(seg_speed)
+            )
+
+        if style.glow is not None:
+            _draw_blurred_polyline_layer(canvas, pts_pixel, style.glow, progress, speeds)
+        _draw_polyline_layer(canvas, pts_pixel, style.body, progress, speeds)
+        if style.core is not None:
+            _draw_polyline_layer(canvas, pts_pixel, style.core, progress, speeds)
+
+    cv2.circle(
+        canvas,
+        (
+            round(float(pts_pixel[0, 0]) * LINE_SHIFT_SCALE),
+            round(float(pts_pixel[0, 1]) * LINE_SHIFT_SCALE),
+        ),
+        max(1, style.body.start_width // 2) * LINE_SHIFT_SCALE,
+        style.body.start_color_bgr,
+        thickness=-1,
+        lineType=cv2.LINE_AA,
+        shift=LINE_SHIFT,
+    )
 
 
 def _trajectory_pixels_for_frame(
@@ -157,44 +256,100 @@ def _trajectory_pixels_for_frame(
     return pts_pixel, ts
 
 
-def _draw_gradient_polyline(
+def _draw_polyline_layer(
     canvas: np.ndarray,
     pts_pixel: np.ndarray,
-    ts: np.ndarray,
-    t_first: int,
-    t_last: int,
-    style: RenderStyle,
+    layer: LayerStyle,
+    progress: np.ndarray,
+    speeds: np.ndarray | None,
 ) -> None:
-    """Draw the polyline as per-segment colored lines, lerping color and width
-    from start to end across the trajectory's t range. Anchoring progress to
-    t_last keeps every segment's color/width identical across rendered frames
-    as the trace grows; only the leading edge advances through the gradient.
-
-    Endpoints are rendered at sub-pixel precision via ``cv2.line``'s ``shift``
-    argument so the antialiaser doesn't snap each segment to the integer grid
-    — this is what hides the per-segment joints visually.
-    """
-    span_t = max(1.0, float(t_last - t_first))
+    """Per-segment colored line drawn directly onto ``canvas`` with sub-pixel
+    endpoint precision. Used for body and core layers."""
+    colors = _layer_segment_colors(layer, progress, speeds)
+    widths = _layer_segment_widths(layer, progress)
     pts_shifted = (pts_pixel * LINE_SHIFT_SCALE).round().astype(np.int32)
     for j in range(pts_pixel.shape[0] - 1):
-        progress = float((ts[j + 1] - t_first) / span_t)
-        progress = min(max(progress, 0.0), 1.0)
-        color = _lerp_bgr(style.start_color_bgr, style.end_color_bgr, progress)
-        width = max(
-            1,
-            round(style.start_width * (1.0 - progress) + style.end_width * progress),
+        cv2.line(
+            canvas,
+            (int(pts_shifted[j, 0]), int(pts_shifted[j, 1])),
+            (int(pts_shifted[j + 1, 0]), int(pts_shifted[j + 1, 1])),
+            (int(colors[j, 0]), int(colors[j, 1]), int(colors[j, 2])),
+            int(widths[j]),
+            cv2.LINE_AA,
+            LINE_SHIFT,
         )
-        p0 = (int(pts_shifted[j, 0]), int(pts_shifted[j, 1]))
-        p1 = (int(pts_shifted[j + 1, 0]), int(pts_shifted[j + 1, 1]))
-        cv2.line(canvas, p0, p1, color, width, cv2.LINE_AA, LINE_SHIFT)
 
 
-def _lerp_bgr(
-    c0: tuple[int, int, int],
-    c1: tuple[int, int, int],
-    t: float,
-) -> tuple[int, int, int]:
-    return tuple(round(c0[i] * (1.0 - t) + c1[i] * t) for i in range(3))
+def _draw_blurred_polyline_layer(
+    canvas: np.ndarray,
+    pts_pixel: np.ndarray,
+    layer: LayerStyle,
+    progress: np.ndarray,
+    speeds: np.ndarray | None,
+) -> None:
+    """Glow path: render onto a transient canvas covering only the polyline's
+    bounding box, Gaussian-blur it, and alpha-composite the result into the
+    matching subregion of the main canvas. Sub-pixel endpoint precision is
+    skipped because the blur discards it anyway.
+    """
+    h, w = canvas.shape[:2]
+    blur_kernel = layer.blur if layer.blur > 0 else 0
+    if blur_kernel and blur_kernel % 2 == 0:
+        blur_kernel += 1
+    max_width = max(layer.start_width, layer.end_width)
+    # Pad the bbox by half the line width (so the AA stroke isn't clipped) plus
+    # half the blur kernel (so a line near the bbox edge isn't biased dark by
+    # OpenCV's BORDER_REFLECT_101 reflecting a too-narrow neighborhood).
+    pad = max_width // 2 + blur_kernel // 2 + 2
+
+    xs = pts_pixel[:, 0]
+    ys = pts_pixel[:, 1]
+    x0 = max(0, int(np.floor(xs.min())) - pad)
+    y0 = max(0, int(np.floor(ys.min())) - pad)
+    x1 = min(w, int(np.ceil(xs.max())) + pad)
+    y1 = min(h, int(np.ceil(ys.max())) + pad)
+    if x0 >= x1 or y0 >= y1:
+        return
+
+    colors = _layer_segment_colors(layer, progress, speeds)
+    widths = _layer_segment_widths(layer, progress)
+    glow_canvas = np.zeros((y1 - y0, x1 - x0, 3), dtype=canvas.dtype)
+    pts_int = pts_pixel.round().astype(np.int32)
+    for j in range(pts_pixel.shape[0] - 1):
+        cv2.line(
+            glow_canvas,
+            (int(pts_int[j, 0]) - x0, int(pts_int[j, 1]) - y0),
+            (int(pts_int[j + 1, 0]) - x0, int(pts_int[j + 1, 1]) - y0),
+            (int(colors[j, 0]), int(colors[j, 1]), int(colors[j, 2])),
+            int(widths[j]),
+            cv2.LINE_AA,
+        )
+    if blur_kernel > 0:
+        glow_canvas = cv2.GaussianBlur(glow_canvas, (blur_kernel, blur_kernel), 0)
+    roi = canvas[y0:y1, x0:x1]
+    cv2.addWeighted(roi, 1.0, glow_canvas, layer.opacity, 0, roi)
+
+
+def _layer_segment_colors(
+    layer: LayerStyle,
+    progress: np.ndarray,
+    speeds: np.ndarray | None,
+) -> np.ndarray:
+    """Vectorized per-segment color resolution. Returns an (N, 3) array of
+    BGR uint8-range floats; the caller indexes per-segment for cv2.line."""
+    axis = speeds if (layer.color_by == "speed" and speeds is not None) else progress
+    start = np.array(layer.start_color_bgr, dtype=np.float64)
+    end = np.array(layer.end_color_bgr, dtype=np.float64)
+    colors = start[None, :] + (end - start)[None, :] * axis[:, None]
+    if layer.age_fade != "off":
+        mult = progress if layer.age_fade == "fade-from-start" else 1.0 - progress
+        colors *= mult[:, None]
+    return np.clip(colors, 0.0, 255.0)
+
+
+def _layer_segment_widths(layer: LayerStyle, progress: np.ndarray) -> np.ndarray:
+    widths = layer.start_width * (1.0 - progress) + layer.end_width * progress
+    return np.maximum(1, np.round(widths).astype(np.int32))
 
 
 def _maybe_open_audio_passthrough(

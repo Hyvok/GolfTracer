@@ -22,14 +22,23 @@ class Cache:
     """Cumulative similarity transforms (N_frames, 3, 3), mapping each frame's
     pixel coords -> the impact frame's pixel coords."""
 
-    clicks: np.ndarray
+    ball_clicks: np.ndarray
     """User-marked ball positions, shape (N_clicks, 3): (frame_idx, x_px, y_px)
     in the *raw* pixel coordinates of each frame (not stabilized)."""
 
     impact_frame: int
 
-    fit_x: np.ndarray | None = None
-    fit_y: np.ndarray | None = None
+    club_clicks: np.ndarray = field(
+        default_factory=lambda: np.zeros((0, 3), dtype=np.float64)
+    )
+    """User-marked clubhead positions, shape (N_clicks, 3): (frame_idx, x_px, y_px)
+    in the *raw* pixel coordinates of each frame (not stabilized)."""
+
+    ball_fit_x: np.ndarray | None = None
+    ball_fit_y: np.ndarray | None = None
+
+    club_fit_x: np.ndarray | None = None
+    club_fit_y: np.ndarray | None = None
 
     meta: dict = field(default_factory=dict)
 
@@ -39,10 +48,13 @@ class Cache:
         np.savez_compressed(
             path,
             homographies=self.homographies,
-            clicks=self.clicks,
+            ball_clicks=self.ball_clicks,
+            club_clicks=self.club_clicks,
             impact_frame=np.int64(self.impact_frame),
-            fit_x=np.asarray([]) if self.fit_x is None else self.fit_x,
-            fit_y=np.asarray([]) if self.fit_y is None else self.fit_y,
+            ball_fit_x=np.asarray([]) if self.ball_fit_x is None else self.ball_fit_x,
+            ball_fit_y=np.asarray([]) if self.ball_fit_y is None else self.ball_fit_y,
+            club_fit_x=np.asarray([]) if self.club_fit_x is None else self.club_fit_x,
+            club_fit_y=np.asarray([]) if self.club_fit_y is None else self.club_fit_y,
             meta_json=np.asarray(json.dumps(self.meta)),
         )
 
@@ -50,14 +62,19 @@ class Cache:
     def load(cls, path: str | Path) -> Cache:
         path = Path(path)
         data = np.load(path, allow_pickle=False)
-        fit_x = data["fit_x"]
-        fit_y = data["fit_y"]
+        ball_fit_x = data["ball_fit_x"]
+        ball_fit_y = data["ball_fit_y"]
+        club_fit_x = data["club_fit_x"]
+        club_fit_y = data["club_fit_y"]
         return cls(
             homographies=data["homographies"],
-            clicks=data["clicks"],
+            ball_clicks=data["ball_clicks"],
+            club_clicks=data["club_clicks"],
             impact_frame=int(data["impact_frame"]),
-            fit_x=fit_x if fit_x.size else None,
-            fit_y=fit_y if fit_y.size else None,
+            ball_fit_x=ball_fit_x if ball_fit_x.size else None,
+            ball_fit_y=ball_fit_y if ball_fit_y.size else None,
+            club_fit_x=club_fit_x if club_fit_x.size else None,
+            club_fit_y=club_fit_y if club_fit_y.size else None,
             meta=json.loads(str(data["meta_json"])),
         )
 

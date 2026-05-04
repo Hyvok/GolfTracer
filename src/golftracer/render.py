@@ -83,7 +83,6 @@ def render_overlay(
     frames: Sequence[np.ndarray],
     homographies: np.ndarray,
     ball_fit: TrajectoryFit | None,
-    impact_frame: int,
     ball_style: TraceStyle,
     fps: float,
     output_path: str | Path,
@@ -112,7 +111,7 @@ def render_overlay(
             source_video_path, out_container
         )
 
-    ball_t_first = max(impact_frame, ball_fit.t_first) if ball_fit is not None else None
+    ball_t_first = ball_fit.t_first if ball_fit is not None else None
     ball_max_speed = (
         _max_trace_speed(ball_fit)
         if ball_fit is not None and _trace_uses_speed(ball_style)

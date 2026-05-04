@@ -14,7 +14,6 @@ Keys::
     u                        undo last click (same as RightClick)
     s                        toggle stabilized preview
     c                        switch between ball and club marking
-    i                        mark the current frame as the impact frame
     f                        finish annotation, fit, render
     q / Esc                  abort (clicks remain saved in the cache)
 """
@@ -332,7 +331,7 @@ class AnnotatorWindow(QMainWindow):
             (f"preview: {'STABILIZED' if self.stabilized else 'raw'}", HUD_COLOR),
             (f"mode: {mode_label}", mode_color),
             (
-                "L-click=mark+adv  R-click=undo last  s=preview  c=mode  i=impact  f=finish  Esc=quit",
+                "L-click=mark+adv  R-click=undo last  s=preview  c=mode  f=finish  Esc=quit",
                 HUD_COLOR,
             ),
         ]
@@ -439,11 +438,6 @@ class AnnotatorWindow(QMainWindow):
             self._refresh()
         elif key == Qt.Key.Key_C:
             self.club_mode = not self.club_mode
-            self._refresh()
-        elif key == Qt.Key.Key_I:
-            self.impact_frame = self.current
-            self.cache.impact_frame = self.current
-            self._autosave()
             self._refresh()
         elif key == Qt.Key.Key_U:
             self._undo_last()

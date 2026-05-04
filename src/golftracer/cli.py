@@ -486,8 +486,26 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         if not args.no_cache:
             cache.save(cache_path)
             print(f"wrote cache to {cache_path}", file=sys.stderr)
-    else:
+    elif cache.impact_frame != impact_frame:
+        # Warm cache but the impact frame is being overridden — rebuild the
+        # homographies against the new anchor while preserving the user's
+        # clicks. Clicks are stored in raw pixel coords, so they remain
+        # valid regardless of which frame the homography chain anchors at.
+        print(
+            f"impact frame changed ({cache.impact_frame} -> {impact_frame}); "
+            f"recomputing homographies (clicks preserved)",
+            file=sys.stderr,
+        )
+        cache.homographies = precompute_homographies(
+            frames, impact_frame=impact_frame, max_side=args.max_side
+        )
         cache.impact_frame = impact_frame
+        cache.meta = make_meta(
+            args.input, info.fps, info.width, info.height, args.max_side, info.n_frames
+        )
+        if not args.no_cache:
+            cache.save(cache_path)
+            print(f"wrote cache to {cache_path}", file=sys.stderr)
 
     from golftracer.annotator import run_annotator
 
@@ -536,7 +554,6 @@ def _cmd_trace(args: argparse.Namespace) -> int:
         homographies=cache.homographies,
         ball_fit=ball_fit,
         club_fit=club_fit,
-        impact_frame=cache.impact_frame,
         ball_style=ball_style,
         club_style=club_style,
         fps=info.fps,
@@ -597,7 +614,6 @@ def _cmd_render(args: argparse.Namespace) -> int:
         homographies=cache.homographies,
         ball_fit=ball_fit,
         club_fit=club_fit,
-        impact_frame=cache.impact_frame,
         ball_style=ball_style,
         club_style=club_style,
         fps=info.fps,
@@ -659,7 +675,7 @@ def _write_data(
         path.write_text(
             json.dumps(
                 {
-                    "impact_frame": cache.impact_frame,
+                    "impact_frame": int(ball_fit.t_first) if ball_fit else None,
                     "smoothing": ball_fit.smoothing if ball_fit else None,
                     "club_smoothing": club_fit.smoothing if club_fit else None,
                     "trajectory": rows,

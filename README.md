@@ -95,7 +95,6 @@ The pipeline runs in five steps:
 | `u`                         | undo last click (same as right click)        |
 | `s`                         | toggle stabilized preview                    |
 | `c`                         | switch between ball and club marking         |
-| `i`                         | mark the current frame as the impact frame   |
 | `f`                         | finish annotation, fit splines, render       |
 | `q` / `Esc`                 | abort (clicks remain saved in the cache)     |
 
@@ -120,6 +119,39 @@ uv run golftracer render path/to/shot.mp4.gt.npz path/to/shot.mp4
 
 The second positional argument is the source video; if the cache
 remembers its own input path you can omit it.
+
+### Fixing a misdetected impact frame
+
+The audio detector sometimes picks the wrong frame — a clap from
+spectators, mic noise, an early swing thump. The `impact_frame` is the
+anchor the homographies are chained around, so getting it badly wrong
+shows up as a noticeably warped or offset stabilization, especially on
+frames far from the anchor.
+
+Pass `--impact-frame N` on the trace command and audio detection is
+skipped:
+
+```
+uv run golftracer trace --impact-frame 127 path/to/shot.mp4
+```
+
+If a cache already exists with a different `impact_frame`, the
+homographies are recomputed against the new anchor. **Your clicks are
+preserved** — they're stored in raw pixel coordinates, so re-anchoring
+the homography chain doesn't invalidate them. Expect the rerun to
+spend the slow geometry step again, then drop you straight back into
+the annotator with everything you'd already marked.
+
+If you'd rather not modify the saved cache (e.g., quick experiment
+with a different anchor for a single render), pass `--no-cache`:
+
+```
+uv run golftracer trace --impact-frame 127 --no-cache path/to/shot.mp4
+```
+
+`--no-cache` bypasses both reading and writing the sidecar, so
+homographies recompute on each run and your existing cache file is
+left untouched (along with any clicks in it).
 
 ### Export trajectory data
 

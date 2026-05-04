@@ -5,6 +5,10 @@ on down-the-line video footage. The output is an MP4 with the swing
 arcs drawn on top, stabilized to the impact frame so the trace stays
 glued to the world rather than swimming with camera shake.
 
+<p align="center">
+  <video src="https://github.com/user-attachments/assets/57bd6480-e051-4420-94bd-a2a1de4435a6" width="320" autoplay loop muted playsinline></video>
+</p>
+
 ```
 uv run golftracer trace shot.mp4
 ```

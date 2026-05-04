@@ -321,15 +321,22 @@ class AnnotatorWindow(QMainWindow):
         n_club_clicks = self.cache.club_clicks.shape[0]
         ball_marked = " *" if any(int(c[0]) == frame_idx for c in self.cache.ball_clicks) else ""
         club_marked = " *" if any(int(c[0]) == frame_idx for c in self.cache.club_clicks) else ""
-        lines = [
-            f"frame {frame_idx + 1}/{self.n}{ball_marked}{club_marked}",
-            f"impact: {self.impact_frame + 1}",
-            f"clicks: ball={n_ball_clicks} club={n_club_clicks}",
-            f"mode: {'STABILIZED' if self.stabilized else 'raw'}",
-            f"target: {'CLUB' if self.club_mode else 'BALL'}",
-            "L-click=mark+adv  R-click=undo last  s=stab  c=target  i=impact  f=finish  Esc=quit",
+        mode_label = "CLUB" if self.club_mode else "BALL"
+        mode_color = CLUB_MARK_COLOR if self.club_mode else BALL_MARK_COLOR
+        # Each entry is (text, color) so the active marking mode can render
+        # in its mark color as a quick at-a-glance indicator.
+        lines: list[tuple[str, tuple[int, int, int]]] = [
+            (f"frame {frame_idx + 1}/{self.n}{ball_marked}{club_marked}", HUD_COLOR),
+            (f"impact: {self.impact_frame + 1}", HUD_COLOR),
+            (f"clicks: ball={n_ball_clicks} club={n_club_clicks}", HUD_COLOR),
+            (f"preview: {'STABILIZED' if self.stabilized else 'raw'}", HUD_COLOR),
+            (f"mode: {mode_label}", mode_color),
+            (
+                "L-click=mark+adv  R-click=undo last  s=preview  c=mode  i=impact  f=finish  Esc=quit",
+                HUD_COLOR,
+            ),
         ]
-        for i, text in enumerate(lines):
+        for i, (text, color) in enumerate(lines):
             y = HUD_LINE_HEIGHT + i * HUD_LINE_HEIGHT
             cv2.putText(
                 canvas,
@@ -347,7 +354,7 @@ class AnnotatorWindow(QMainWindow):
                 (12, y),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 HUD_FONT_SCALE,
-                HUD_COLOR,
+                color,
                 HUD_TEXT_THICKNESS,
                 cv2.LINE_AA,
             )

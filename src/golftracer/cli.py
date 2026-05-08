@@ -33,6 +33,7 @@ SUBCOMMANDS = ("trace", "render")
 COLOR_BY_CHOICES = ("progress", "speed")
 AGE_FADE_CHOICES = ("off", "fade-from-start", "fade-from-end")
 TOGGLE_CHOICES = ("on", "off")
+STYLE_CHOICES = ("round", "line")
 
 # Per-layer default values. The body's defaults are visible (it's always
 # drawn). Glow and core values only take effect when the corresponding
@@ -45,6 +46,7 @@ _BALL_BODY_DEFAULTS = {
     "end_width": 2,
     "color_by": "progress",
     "age_fade": "off",
+    "style": "round",
 }
 _CLUB_BODY_DEFAULTS = {
     "start_color": "#6464FF",
@@ -53,6 +55,7 @@ _CLUB_BODY_DEFAULTS = {
     "end_width": 1,
     "color_by": "progress",
     "age_fade": "off",
+    "style": "round",
 }
 _BALL_GLOW_DEFAULTS = {
     "start_color": "#C86400",
@@ -61,6 +64,7 @@ _BALL_GLOW_DEFAULTS = {
     "end_width": 20,
     "color_by": "speed",
     "age_fade": "fade-from-start",
+    "style": "round",
     "blur": 25,
     "opacity": 0.7,
 }
@@ -71,6 +75,7 @@ _CLUB_GLOW_DEFAULTS = {
     "end_width": 15,
     "color_by": "speed",
     "age_fade": "fade-from-start",
+    "style": "round",
     "blur": 25,
     "opacity": 0.7,
 }
@@ -81,6 +86,7 @@ _BALL_CORE_DEFAULTS = {
     "end_width": 1,
     "color_by": "speed",
     "age_fade": "off",
+    "style": "round",
 }
 _CLUB_CORE_DEFAULTS = {
     "start_color": "#FFFF00",
@@ -89,6 +95,7 @@ _CLUB_CORE_DEFAULTS = {
     "end_width": 1,
     "color_by": "speed",
     "age_fade": "off",
+    "style": "round",
 }
 
 
@@ -148,6 +155,11 @@ def _add_layer_flags(
         default=defaults["age_fade"],
     )
     parser.add_argument(
+        f"--{prefix}-style",
+        choices=STYLE_CHOICES,
+        default=defaults["style"],
+    )
+    parser.add_argument(
         f"--{prefix}-start-width",
         type=int,
         default=defaults["start_width"],
@@ -157,16 +169,21 @@ def _add_layer_flags(
         type=int,
         default=defaults["end_width"],
     )
+    parser.add_argument(
+        f"--{prefix}-opacity",
+        type=float,
+        default=defaults.get("opacity", 1.0),
+    )
+    parser.add_argument(
+        f"--{prefix}-trail-length",
+        type=int,
+        default=defaults.get("trail_length", 0),
+    )
     if include_glow_knobs:
         parser.add_argument(
             f"--{prefix}-blur",
             type=int,
             default=defaults["blur"],
-        )
-        parser.add_argument(
-            f"--{prefix}-opacity",
-            type=float,
-            default=defaults["opacity"],
         )
 
 
@@ -214,8 +231,10 @@ def _build_layer(args: argparse.Namespace, prefix: str, with_glow: bool = False)
         end_width=_g("end_width"),
         color_by=_g("color_by"),
         age_fade=_g("age_fade"),
+        style=_g("style"),
         blur=_g("blur") if with_glow else 0,
-        opacity=_g("opacity") if with_glow else 1.0,
+        opacity=_g("opacity"),
+        trail_length=_g("trail_length"),
     )
 
 
